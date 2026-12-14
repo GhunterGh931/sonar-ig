@@ -95,7 +95,7 @@ pip install nuitka ordered-set zstandard
 .\build_nuitka.ps1
 ```
 
-O binario nativo sera gerado em `worker\dist\SonarIG-Worker.exe`. Para gerar versoes de **Windows, macOS e Linux** automaticamente, basta configurar um workflow no GitHub Actions executando o Nuitka nos tres sistemas.
+O binario nativo sera gerado em `worker\dist\SonarIG-Worker.exe`. Para gerar versoes de **Windows, macOS e Linux** automaticamente, o workflow ja esta pronto em `.github/workflows/build-worker.yml` (basta dar `git push` no GitHub ou acionar manualmente na aba Actions).
 
 ## Proximas fases
 
