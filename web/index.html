@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sonar IG | Painel Unificado</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+  <!-- Tela de Login (Supabase Auth) -->
+  <div id="tela-auth" class="auth-screen">
+    <div class="auth-card">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Sonar IG</span>
+      </div>
+      <p class="muted">Acesse sua conta para gerenciar o Rastreador IG e as Influenciadoras na nuvem.</p>
+
+      <form id="form-auth" class="form-stack">
+        <label class="field">
+          <span>E-mail</span>
+          <input id="auth-email" type="email" placeholder="seu@email.com" required />
+        </label>
+        <label class="field">
+          <span>Senha</span>
+          <input id="auth-senha" type="password" placeholder="Minimo 6 caracteres" minlength="6" required />
+        </label>
+        <div class="actions">
+          <button type="submit" class="btn" id="btn-entrar">Entrar</button>
+          <button type="button" class="btn btn-secondary" id="btn-cadastrar">Criar conta</button>
+        </div>
+        <p id="auth-feedback" class="muted"></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- Painel Principal -->
+  <div id="tela-app" class="layout hidden">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Sonar IG</span>
+      </div>
+
+      <nav class="nav" id="menu-modulos">
+        <button class="nav-btn active" data-tab="visao-geral">Visao Geral</button>
+        <button class="nav-btn" data-tab="rastreador" data-modulo="rastreador">Rastreador IG</button>
+        <button class="nav-btn" data-tab="influenciadoras" data-modulo="influenciadoras">Influenciadoras</button>
+        <button class="nav-btn" data-tab="workers">Workers e Fila</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="org-atual">Organizacao: carregando...</div>
+        <div id="usuario-atual">Usuario: ...</div>
+        <button class="btn btn-secondary" id="btn-sair">Sair</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="titulo-pagina">Visao Geral</h1>
+          <p class="muted">Plataforma unificada na nuvem com processamento desacoplado.</p>
+        </div>
+        <div class="pill" id="status-worker-pill">
+          <span class="pill-dot offline" id="status-worker-dot"></span>
+          <span id="status-worker-texto">Verificando conexao...</span>
+        </div>
+      </header>
+
+      <!-- Banner de primeiro acesso (cria a organizacao com 1 clique) -->
+      <section id="card-criar-org" class="card hidden">
+        <h2>Primeiro acesso: crie sua organizacao</h2>
+        <p class="muted">Sua conta ainda nao esta ligada a uma organizacao. Crie a sua agora para liberar os modulos.</p>
+        <form id="form-criar-org" class="inline-form">
+          <input id="input-nome-org" type="text" placeholder="Ex.: Agencia Interna" value="Agencia Interna" required />
+          <button type="submit" class="btn">Criar organizacao</button>
+        </form>
+      </section>
+
+      <section id="tab-visao-geral" class="tab-content">
+        <div class="grid">
+          <div class="card" data-modulo-card="rastreador">
+            <h3>Modulo Rastreador IG</h3>
+            <p class="muted">Monitoramento de perfis via API oficial da Meta, OCR, classificacao com IA e envio para aprovacao.</p>
+            <div class="actions">
+              <button class="btn" onclick="enfileirarTarefa('rastreador', 'rodada_completa')">Iniciar Rodada</button>
+              <button class="btn btn-secondary" onclick="enfileirarTarefa('rastreador', 'teste_5_perfis')">Teste 5 Perfis</button>
+            </div>
+          </div>
+
+          <div class="card" data-modulo-card="influenciadoras">
+            <h3>Modulo Influenciadoras</h3>
+            <p class="muted">Descoberta hibrida (API + navegador seguro), pontuacao por IA e aprendizado continuo por feedback.</p>
+            <div class="actions">
+              <button class="btn" onclick="enfileirarTarefa('influenciadoras', 'busca_hibrida')">Buscar Hibrido</button>
+              <button class="btn btn-secondary" onclick="enfileirarTarefa('influenciadoras', 'treinar_padrao')">Atualizar Padrao IA</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-rastreador" class="tab-content hidden">
+        <div class="card">
+          <h2>Rastreador IG: Perfis Monitorados</h2>
+          <form id="form-add-perfil" class="inline-form">
+            <input id="input-perfil-user" type="text" placeholder="@perfil" required />
+            <input id="input-perfil-marca" type="text" placeholder="Nome da marca (opcional)" />
+            <button type="submit" class="btn">Adicionar perfil</button>
+          </form>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>@Username</th>
+                  <th>Marca</th>
+                  <th>Tipo</th>
+                  <th>Ativo</th>
+                </tr>
+              </thead>
+              <tbody id="tabela-perfis">
+                <tr><td colspan="4" class="muted">Nenhum perfil cadastrado ainda.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-influenciadoras" class="tab-content hidden">
+        <div class="card">
+          <h2>Influenciadoras</h2>
+          <div class="actions">
+            <button class="btn" onclick="enfileirarTarefa('influenciadoras', 'busca_hibrida')">Disparar Busca Hibrida no Worker</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>@Username</th>
+                  <th>Seguidores</th>
+                  <th>Nota IA</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="tabela-influenciadoras">
+                <tr><td colspan="4" class="muted">Nenhuma influenciadora registrada ainda.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-workers" class="tab-content hidden">
+        <div class="card">
+          <h2>Fila de Tarefas e Workers (tempo real)</h2>
+          <p class="muted">Toda acao clicada no painel entra nesta fila no Supabase e e executada pelo Worker sem pesar no seu computador.</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Modulo</th>
+                  <th>Tarefa</th>
+                  <th>Status</th>
+                  <th>Resumo</th>
+                </tr>
+              </thead>
+              <tbody id="tabela-tarefas">
+                <tr><td colspan="5" class="muted">Nenhuma tarefa registrada ainda.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

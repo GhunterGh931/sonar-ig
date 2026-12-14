@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+.venv/
+venv/
+env/
+
+# Segredos e configuracoes locais (NUNCA subir para o Git)
+.env
+.env.local
+backend/.env
+worker/.env
+
+# Builds e compilacao Nuitka
+build/
+dist/
+*.build/
+*.dist/
+*.onefile-build/
+*.exe
+*.bin
+*.app
+
+# Logs e dados temporarios
+*.log
+logs/
+relatorios/
+perfil_navegador_busca/
+.DS_Store
+Thumbs.db

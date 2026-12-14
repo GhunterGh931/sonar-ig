@@ -1,0 +1,29 @@
+import os
+from dataclasses import dataclass
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+@dataclass(frozen=True)
+class Settings:
+    app_name: str = os.getenv("APP_NAME", "Sonar IG")
+    app_env: str = os.getenv("APP_ENV", "development")
+    cors_origins: tuple[str, ...] = tuple(
+        origin.strip()
+        for origin in os.getenv(
+            "CORS_ORIGINS",
+            "http://localhost:5500,http://127.0.0.1:5500,http://localhost:8080",
+        ).split(",")
+        if origin.strip()
+    )
+    supabase_url: str = os.getenv("SUPABASE_URL", "").strip()
+    supabase_service_role_key: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    worker_shared_secret: str = os.getenv("WORKER_SHARED_SECRET", "").strip()
+
+    @property
+    def supabase_configurado(self) -> bool:
+        return bool(self.supabase_url and self.supabase_service_role_key)
+
+
+settings = Settings()

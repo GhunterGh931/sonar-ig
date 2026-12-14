@@ -1,0 +1,104 @@
+# Sonar IG
+
+Plataforma web unificada (tema escuro) que reune os modulos **Rastreador IG** e **Influenciadoras** em uma arquitetura SaaS pronta para uso interno e futura comercializacao para clientes pagantes em todas as plataformas (Windows, macOS, Linux e celular).
+
+## Arquitetura de protecao de codigo
+
+Para proteger o codigo fonte e manter seu computador leve, o sistema e dividido em 4 partes:
+
+1. **Painel Web (`web/`):** interface responsiva em tema escuro. Fica hospedada na web (Vercel ou Cloudflare Pages) e nao contem nenhuma chave de API nem regra secreta.
+2. **Banco e Autenticacao (`supabase/`):** Postgres no Supabase com isolamento multi-tenant via **Row Level Security (RLS)**. Cada organizacao tem seu plano e lista de `modulos_ativos` (`rastreador`, `influenciadoras` ou ambos).
+3. **Backend na Nuvem (`backend/`):** API em FastAPI onde ficam as chaves `.env`, prompts de IA, integracoes (Gemini, Meta Graph API, Trello, Google Sheets) e regras de negocio. Este codigo nunca sai do seu servidor.
+4. **Worker de Coleta (`worker/`):** executavel leve que puxa tarefas da fila na API e devolve os resultados. Nao possui chaves de IA nem do banco. Pode ser compilado para codigo de maquina nativo com **Nuitka** (`.exe` no Windows, binario nativo no macOS/Linux) sem deixar arquivos `.py` legiveis.
+
+## Estrutura de pastas
+
+```text
+sonar-ig/
+├── README.md
+├── supabase/
+│   └── 001_schema_inicial.sql   # Tabelas multi-tenant, indices e RLS
+├── backend/                     # API FastAPI (roda na nuvem)
+│   ├── .env.exemplo
+│   ├── requirements.txt
+│   └── app/
+│       ├── config.py
+│       ├── auth.py
+│       └── main.py
+├── web/                         # Painel Web unificado (tema escuro)
+│   ├── config.exemplo.js
+│   ├── index.html
+│   ├── styles.css
+│   └── app.js
+└── worker/                      # Worker de coleta (compilavel com Nuitka)
+    ├── .env.exemplo
+    ├── requirements.txt
+    ├── worker.py
+    └── build_nuitka.ps1
+```
+
+## Como configurar (Fase 1)
+
+### 1. Banco de dados (Supabase)
+1. Abra o **SQL Editor** no seu projeto Supabase.
+2. Cole e execute o arquivo `supabase/001_schema_inicial.sql`.
+3. Crie sua organizacao inicial e vincule seu usuario na tabela `membros_organizacao`.
+
+### 2. Backend (API na nuvem ou teste local)
+```powershell
+cd backend
+# Abra o arquivo .env (ja criado e ignorado pelo Git) e cole a Secret Key
+# do painel API Keys do Supabase em SUPABASE_SERVICE_ROLE_KEY=
+pip install -r requirements.txt
+uvicorn app.main:app --reload --port 8000
+```
+
+### 3. Painel Web (Login Supabase Auth + Realtime)
+```powershell
+cd web
+# O arquivo config.js ja esta configurado com URL e Publishable Key publicas.
+python -m http.server 5500
+```
+Acesse `http://127.0.0.1:5500` no navegador, crie sua conta ou faca login e clique em **Criar organizacao** no primeiro acesso.
+
+### 4. Worker de Coleta
+```powershell
+cd worker
+# O arquivo .env ja esta sincronizado com o WORKER_SHARED_SECRET do backend.
+pip install -r requirements.txt
+python worker.py
+```
+
+## Automacao sem abrir terminal (Windows)
+
+Voce nao precisa abrir nenhum terminal manualmente:
+
+- **`Instalar-Automatico-Windows.bat` (rodar 1 vez):** cria um atalho na pasta Inicializar do Windows (sem precisar de Administrador) para iniciar Backend, Painel Web e Worker **invisiveis em segundo plano** sempre que o PC ligar, gravando logs em `logs/`.
+- **`Abrir-Sonar-IG.bat`:** garante que os servicos estejam rodando em segundo plano e abre o painel direto no navegador.
+- **`Parar-Sonar-IG.bat`:** encerra os servicos em segundo plano com 1 clique.
+
+Quando o Backend e o Painel Web forem publicados na nuvem, o servico local passa a rodar apenas o **Worker** (e ja detecta automaticamente o executavel compilado `worker\dist\SonarIG-Worker.exe` se existir).
+
+## Deploy 100% online na nuvem
+
+1. **Backend (`backend/`):** suba este repositorio no GitHub (privado) e conecte no **Render** usando o arquivo `render.yaml` (ou `backend/Dockerfile` em qualquer VPS/Railway). Preencha `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `WORKER_SHARED_SECRET` e `CORS_ORIGINS` nas variaveis de ambiente do servidor.
+2. **Painel Web (`web/`):** publique a pasta `web/` na **Vercel** ou **Cloudflare Pages** (ja inclui `web/vercel.json` com cabecalhos de seguranca). Aponte `API_URL` em `web/config.js` para a URL do seu Backend na nuvem.
+3. **Worker de Coleta (`worker/`):** aponte `SONAR_API_URL` no `worker/.env` para a URL do Backend na nuvem e compile com `build_nuitka.ps1` para distribuir sem expor codigo fonte.
+
+## Compilacao protegida do Worker (Nuitka)
+
+Para distribuir o Worker em outro computador Windows sem expor o codigo Python:
+
+```powershell
+cd worker
+pip install nuitka ordered-set zstandard
+.\build_nuitka.ps1
+```
+
+O binario nativo sera gerado em `worker\dist\SonarIG-Worker.exe`. Para gerar versoes de **Windows, macOS e Linux** automaticamente, basta configurar um workflow no GitHub Actions executando o Nuitka nos tres sistemas.
+
+## Proximas fases
+
+- **Fase 2:** tela de login real com Supabase Auth no `web/`, listagem/aprovacao de posts do Rastreador IG e avaliacao visual de Influenciadoras direto no navegador.
+- **Fase 3:** conectar os scripts reais de coleta (`rastreador.py` e `buscar_influenciadoras.py`) dentro do `worker/worker.py`.
+- **Fase 4:** limites por plano, painel administrativo de clientes e integracao de pagamento (Stripe ou Asaas).

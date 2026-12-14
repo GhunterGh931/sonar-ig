@@ -1,0 +1,415 @@
+from datetime import datetime, timezone
+import re
+from typing import Any
+from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from .auth import (
+    exigir_usuario_autenticado,
+    exigir_worker_autenticado,
+    get_supabase,
+)
+from .config import settings
+
+app = FastAPI(title=settings.app_name, version="0.2.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(settings.cors_origins),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class CriarOrgRequest(BaseModel):
+    nome: str = Field(min_length=2, max_length=80)
+
+
+class CriarTarefaRequest(BaseModel):
+    org_id: str
+    modulo: str = Field(pattern="^(rastreador|influenciadoras)$")
+    tipo_tarefa: str = Field(min_length=2, max_length=80)
+    parametros: dict[str, Any] = Field(default_factory=dict)
+
+
+class CriarPerfilRequest(BaseModel):
+    username: str = Field(min_length=2, max_length=60)
+    nome_marca: str | None = None
+    tipo: str = Field(default="marca", pattern="^(marca|dono|concorrente)$")
+
+
+class AtualizarInfluenciadoraRequest(BaseModel):
+    status: str = Field(pattern="^(sugerida|aprovada|descartada|convidada|visitou)$")
+    motivo_descarte: str | None = None
+
+
+class WorkerHeartbeatRequest(BaseModel):
+    worker_id: str = Field(min_length=2, max_length=100)
+    org_id: str | None = None
+    nome_maquina: str = Field(min_length=1, max_length=120)
+    sistema_operacional: str = "desconhecido"
+    status: str = Field(default="online", pattern="^(online|ocupado|pausado|offline)$")
+    detalhes: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkerConcluirRequest(BaseModel):
+    status: str = Field(pattern="^(concluida|erro)$")
+    progresso: int = Field(default=100, ge=0, le=100)
+    log_resumo: str = ""
+    resultado: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkerInfluenciadoraItem(BaseModel):
+    username: str = Field(min_length=2, max_length=80)
+    nome: str | None = None
+    seguidores: int | None = None
+    mediana_views: int | None = None
+    nota_ia: int | None = Field(default=None, ge=0, le=100)
+    justificativa_ia: str | None = None
+    convite_sugerido: str | None = None
+    origem: str = "hibrido"
+
+
+class WorkerLoteInfluenciadorasRequest(BaseModel):
+    org_id: str
+    itens: list[WorkerInfluenciadoraItem] = Field(default_factory=list)
+
+
+def _garantir_membro(sb: Any, org_id: str, user_id: str) -> dict[str, Any]:
+    membro = (
+        sb.table("membros_organizacao")
+        .select("org_id, papel, organizacoes(id, nome, plano, modulos_ativos, ativo)")
+        .eq("org_id", org_id)
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+    if not membro.data:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sem permissao nesta organizacao.",
+        )
+    return membro.data[0]
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "app": settings.app_name,
+        "env": settings.app_env,
+        "supabase_configurado": settings.supabase_configurado,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.get("/api/me")
+def me(usuario: dict[str, Any] = Depends(exigir_usuario_autenticado)) -> dict[str, Any]:
+    sb = get_supabase()
+    membros = (
+        sb.table("membros_organizacao")
+        .select("papel, organizacoes(id, nome, slug, plano, modulos_ativos, ativo)")
+        .eq("user_id", usuario["id"])
+        .execute()
+    )
+    organizacoes = []
+    for item in membros.data or []:
+        org = item.get("organizacoes")
+        if org and org.get("ativo"):
+            organizacoes.append({**org, "papel": item.get("papel")})
+    return {"usuario": usuario, "organizacoes": organizacoes}
+
+
+@app.post("/api/organizacoes/inicial", status_code=status.HTTP_201_CREATED)
+def criar_organizacao_inicial(
+    body: CriarOrgRequest,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    base_slug = re.sub(r"[^a-z0-9]+", "-", body.nome.lower()).strip("-") or "org"
+    slug = f"{base_slug}-{usuario['id'][:6]}"
+
+    criada = (
+        sb.table("organizacoes")
+        .insert(
+            {
+                "nome": body.nome.strip(),
+                "slug": slug,
+                "plano": "interno",
+                "modulos_ativos": ["rastreador", "influenciadoras"],
+            }
+        )
+        .execute()
+    )
+    org = (criada.data or [None])[0]
+    if not org:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Nao foi possivel criar a organizacao.",
+        )
+
+    sb.table("membros_organizacao").insert(
+        {"org_id": org["id"], "user_id": usuario["id"], "papel": "dono"}
+    ).execute()
+
+    return {"organizacao": {**org, "papel": "dono"}}
+
+
+@app.post("/api/tarefas", status_code=status.HTTP_201_CREATED)
+def criar_tarefa(
+    body: CriarTarefaRequest,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    membro = _garantir_membro(sb, body.org_id, usuario["id"])
+    org = membro.get("organizacoes") or {}
+    if not org.get("ativo") or body.modulo not in (org.get("modulos_ativos") or []):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Modulo '{body.modulo}' nao esta ativo no plano desta organizacao.",
+        )
+
+    inserido = (
+        sb.table("fila_tarefas")
+        .insert(
+            {
+                "org_id": body.org_id,
+                "criado_por": usuario["id"],
+                "modulo": body.modulo,
+                "tipo_tarefa": body.tipo_tarefa,
+                "parametros": body.parametros,
+                "status": "pendente",
+            }
+        )
+        .execute()
+    )
+    return {"tarefa": (inserido.data or [{}])[0]}
+
+
+@app.get("/api/tarefas/{org_id}")
+def listar_tarefas(
+    org_id: str,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    _garantir_membro(sb, org_id, usuario["id"])
+
+    tarefas = (
+        sb.table("fila_tarefas")
+        .select("*")
+        .eq("org_id", org_id)
+        .order("criado_em", desc=True)
+        .limit(30)
+        .execute()
+    )
+    workers = (
+        sb.table("workers_status")
+        .select("*")
+        .order("ultimo_ping", desc=True)
+        .limit(10)
+        .execute()
+    )
+    return {"tarefas": tarefas.data or [], "workers": workers.data or []}
+
+
+@app.get("/api/perfis/{org_id}")
+def listar_perfis(
+    org_id: str,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    _garantir_membro(sb, org_id, usuario["id"])
+    res = (
+        sb.table("perfis_monitorados")
+        .select("*")
+        .eq("org_id", org_id)
+        .order("criado_em", desc=True)
+        .limit(200)
+        .execute()
+    )
+    return {"perfis": res.data or []}
+
+
+@app.post("/api/perfis/{org_id}", status_code=status.HTTP_201_CREATED)
+def adicionar_perfil(
+    org_id: str,
+    body: CriarPerfilRequest,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    _garantir_membro(sb, org_id, usuario["id"])
+    username = body.username.strip().lstrip("@").lower()
+    res = (
+        sb.table("perfis_monitorados")
+        .upsert(
+            {
+                "org_id": org_id,
+                "username": username,
+                "nome_marca": (body.nome_marca or "").strip() or None,
+                "tipo": body.tipo,
+                "monitorar": True,
+            },
+            on_conflict="org_id,username",
+        )
+        .execute()
+    )
+    return {"perfil": (res.data or [{}])[0]}
+
+
+@app.get("/api/influenciadoras/{org_id}")
+def listar_influenciadoras(
+    org_id: str,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    _garantir_membro(sb, org_id, usuario["id"])
+    res = (
+        sb.table("influenciadoras")
+        .select("*")
+        .eq("org_id", org_id)
+        .order("criado_em", desc=True)
+        .limit(100)
+        .execute()
+    )
+    return {"influenciadoras": res.data or []}
+
+
+@app.patch("/api/influenciadoras/{org_id}/{item_id}")
+def atualizar_influenciadora(
+    org_id: str,
+    item_id: int,
+    body: AtualizarInfluenciadoraRequest,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    _garantir_membro(sb, org_id, usuario["id"])
+    res = (
+        sb.table("influenciadoras")
+        .update(
+            {
+                "status": body.status,
+                "motivo_descarte": body.motivo_descarte,
+                "atualizado_em": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        .eq("id", item_id)
+        .eq("org_id", org_id)
+        .execute()
+    )
+    return {"influenciadora": (res.data or [{}])[0]}
+
+
+# =============================================================================
+# ROTAS EXCLUSIVAS DO WORKER DE COLETA (autenticadas via X-Worker-Token)
+# =============================================================================
+
+
+@app.post("/api/worker/heartbeat")
+def worker_heartbeat(
+    body: WorkerHeartbeatRequest,
+    _: None = Depends(exigir_worker_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    payload = {
+        "worker_id": body.worker_id,
+        "org_id": body.org_id,
+        "nome_maquina": body.nome_maquina,
+        "sistema_operacional": body.sistema_operacional,
+        "status": body.status,
+        "ultimo_ping": datetime.now(timezone.utc).isoformat(),
+        "detalhes": body.detalhes,
+    }
+    sb.table("workers_status").upsert(payload, on_conflict="worker_id").execute()
+    return {"ok": True}
+
+
+@app.post("/api/worker/proxima-tarefa")
+def worker_proxima_tarefa(
+    worker_id: str,
+    _: None = Depends(exigir_worker_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    pendentes = (
+        sb.table("fila_tarefas")
+        .select("*")
+        .eq("status", "pendente")
+        .order("criado_em", desc=False)
+        .limit(1)
+        .execute()
+    )
+    if not pendentes.data:
+        return {"tarefa": None}
+
+    tarefa = pendentes.data[0]
+    atualizada = (
+        sb.table("fila_tarefas")
+        .update(
+            {
+                "status": "em_execucao",
+                "worker_id": worker_id,
+                "iniciado_em": datetime.now(timezone.utc).isoformat(),
+                "progresso": 5,
+            }
+        )
+        .eq("id", tarefa["id"])
+        .eq("status", "pendente")
+        .execute()
+    )
+    if not atualizada.data:
+        return {"tarefa": None}
+    return {"tarefa": atualizada.data[0]}
+
+
+@app.post("/api/worker/tarefas/{tarefa_id}/concluir")
+def worker_concluir_tarefa(
+    tarefa_id: int,
+    body: WorkerConcluirRequest,
+    _: None = Depends(exigir_worker_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    atualizada = (
+        sb.table("fila_tarefas")
+        .update(
+            {
+                "status": body.status,
+                "progresso": body.progresso,
+                "log_resumo": body.log_resumo,
+                "resultado": body.resultado,
+                "finalizado_em": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        .eq("id", tarefa_id)
+        .execute()
+    )
+    return {"tarefa": (atualizada.data or [{}])[0]}
+
+
+@app.post("/api/worker/resultados/influenciadoras")
+def worker_enviar_influenciadoras(
+    body: WorkerLoteInfluenciadorasRequest,
+    _: None = Depends(exigir_worker_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    if not body.itens:
+        return {"salvos": 0}
+    registros = [
+        {
+            "org_id": body.org_id,
+            "username": item.username.strip().lstrip("@").lower(),
+            "nome": item.nome,
+            "seguidores": item.seguidores,
+            "mediana_views": item.mediana_views,
+            "nota_ia": item.nota_ia,
+            "justificativa_ia": item.justificativa_ia,
+            "convite_sugerido": item.convite_sugerido,
+            "origem": item.origem,
+            "atualizado_em": datetime.now(timezone.utc).isoformat(),
+        }
+        for item in body.itens
+    ]
+    sb.table("influenciadoras").upsert(
+        registros, on_conflict="org_id,username"
+    ).execute()
+    return {"salvos": len(registros)}
