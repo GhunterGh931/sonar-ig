@@ -25,6 +25,21 @@ app.add_middleware(
 
 class CriarOrgRequest(BaseModel):
     nome: str = Field(min_length=2, max_length=80)
+    plano: str = Field(default="interno", pattern="^(interno|starter|pro|agencia)$")
+    modulos_ativos: list[str] = Field(default_factory=lambda: ["rastreador", "influenciadoras"])
+
+
+class AdminCriarUsuarioRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=120)
+    senha: str = Field(min_length=6, max_length=100)
+    org_id: str
+    papel: str = Field(default="membro", pattern="^(dono|admin|membro)$")
+
+
+class AdminAtualizarOrgRequest(BaseModel):
+    ativo: bool | None = None
+    plano: str | None = Field(default=None, pattern="^(interno|starter|pro|agencia)$")
+    modulos_ativos: list[str] | None = None
 
 
 class CriarTarefaRequest(BaseModel):
@@ -77,6 +92,18 @@ class WorkerLoteInfluenciadorasRequest(BaseModel):
     itens: list[WorkerInfluenciadoraItem] = Field(default_factory=list)
 
 
+def _eh_super_admin(usuario: dict[str, Any]) -> bool:
+    return (usuario.get("email") or "").strip().lower() in settings.super_admin_emails
+
+
+def _exigir_super_admin(usuario: dict[str, Any]) -> None:
+    if not _eh_super_admin(usuario):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acesso restrito ao administrador da plataforma.",
+        )
+
+
 def _garantir_membro(sb: Any, org_id: str, user_id: str) -> dict[str, Any]:
     membro = (
         sb.table("membros_organizacao")
@@ -119,7 +146,11 @@ def me(usuario: dict[str, Any] = Depends(exigir_usuario_autenticado)) -> dict[st
         org = item.get("organizacoes")
         if org and org.get("ativo"):
             organizacoes.append({**org, "papel": item.get("papel")})
-    return {"usuario": usuario, "organizacoes": organizacoes}
+    return {
+        "usuario": usuario,
+        "super_admin": _eh_super_admin(usuario),
+        "organizacoes": organizacoes,
+    }
 
 
 @app.post("/api/organizacoes/inicial", status_code=status.HTTP_201_CREATED)
@@ -127,9 +158,13 @@ def criar_organizacao_inicial(
     body: CriarOrgRequest,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
+    _exigir_super_admin(usuario)
     sb = get_supabase()
     base_slug = re.sub(r"[^a-z0-9]+", "-", body.nome.lower()).strip("-") or "org"
-    slug = f"{base_slug}-{usuario['id'][:6]}"
+    slug = f"{base_slug}-{datetime.now(timezone.utc).strftime('%H%M%S')}"
+    modulos = [m for m in body.modulos_ativos if m in ("rastreador", "influenciadoras")]
+    if not modulos:
+        modulos = ["rastreador"]
 
     criada = (
         sb.table("organizacoes")
@@ -137,8 +172,8 @@ def criar_organizacao_inicial(
             {
                 "nome": body.nome.strip(),
                 "slug": slug,
-                "plano": "interno",
-                "modulos_ativos": ["rastreador", "influenciadoras"],
+                "plano": body.plano,
+                "modulos_ativos": modulos,
             }
         )
         .execute()
@@ -155,6 +190,74 @@ def criar_organizacao_inicial(
     ).execute()
 
     return {"organizacao": {**org, "papel": "dono"}}
+
+
+@app.get("/api/admin/organizacoes")
+def admin_listar_organizacoes(
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    _exigir_super_admin(usuario)
+    sb = get_supabase()
+    orgs = (
+        sb.table("organizacoes")
+        .select("id, nome, slug, plano, modulos_ativos, ativo, criado_em")
+        .order("criado_em", desc=True)
+        .execute()
+    )
+    return {"organizacoes": orgs.data or []}
+
+
+@app.patch("/api/admin/organizacoes/{org_id}")
+def admin_atualizar_organizacao(
+    org_id: str,
+    body: AdminAtualizarOrgRequest,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    _exigir_super_admin(usuario)
+    sb = get_supabase()
+    patch: dict[str, Any] = {}
+    if body.ativo is not None:
+        patch["ativo"] = body.ativo
+    if body.plano is not None:
+        patch["plano"] = body.plano
+    if body.modulos_ativos is not None:
+        patch["modulos_ativos"] = [
+            m for m in body.modulos_ativos if m in ("rastreador", "influenciadoras")
+        ]
+    if not patch:
+        return {"ok": True}
+    res = sb.table("organizacoes").update(patch).eq("id", org_id).execute()
+    return {"organizacao": (res.data or [{}])[0]}
+
+
+@app.post("/api/admin/usuarios", status_code=status.HTTP_201_CREATED)
+def admin_criar_usuario(
+    body: AdminCriarUsuarioRequest,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    _exigir_super_admin(usuario)
+    sb = get_supabase()
+    email = body.email.strip().lower()
+    try:
+        criado = sb.auth.admin.create_user(
+            {
+                "email": email,
+                "password": body.senha,
+                "email_confirm": True,
+            }
+        )
+        novo_id = criado.user.id
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Nao foi possivel criar usuario: {exc}",
+        ) from exc
+
+    sb.table("membros_organizacao").upsert(
+        {"org_id": body.org_id, "user_id": novo_id, "papel": body.papel},
+        on_conflict="org_id,user_id",
+    ).execute()
+    return {"usuario_id": novo_id, "email": email, "org_id": body.org_id, "papel": body.papel}
 
 
 @app.post("/api/tarefas", status_code=status.HTTP_201_CREATED)

@@ -28,8 +28,8 @@
         </label>
         <div class="actions">
           <button type="submit" class="btn" id="btn-entrar">Entrar</button>
-          <button type="button" class="btn btn-secondary" id="btn-cadastrar">Criar conta</button>
         </div>
+        <p class="muted">Acesso restrito. Novos usuarios sao liberados apenas pelo administrador.</p>
         <p id="auth-feedback" class="muted"></p>
       </form>
     </div>
@@ -48,6 +48,7 @@
         <button class="nav-btn" data-tab="rastreador" data-modulo="rastreador">Rastreador IG</button>
         <button class="nav-btn" data-tab="influenciadoras" data-modulo="influenciadoras">Influenciadoras</button>
         <button class="nav-btn" data-tab="workers">Workers e Fila</button>
+        <button class="nav-btn hidden" id="nav-admin" data-tab="admin">Administracao</button>
       </nav>
 
       <div class="sidebar-footer">
@@ -168,6 +169,64 @@
               </thead>
               <tbody id="tabela-tarefas">
                 <tr><td colspan="5" class="muted">Nenhuma tarefa registrada ainda.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-admin" class="tab-content hidden">
+        <div class="grid">
+          <div class="card">
+            <h2>Nova Agencia / Cliente</h2>
+            <form id="form-admin-org" class="form-stack">
+              <input id="admin-org-nome" type="text" placeholder="Nome da agencia ou cliente" required />
+              <select id="admin-org-plano">
+                <option value="interno">Plano: Interno</option>
+                <option value="starter">Plano: Starter</option>
+                <option value="pro">Plano: Pro</option>
+                <option value="agencia">Plano: Agencia</option>
+              </select>
+              <div class="actions">
+                <label class="check-label"><input type="checkbox" id="admin-mod-rastreador" checked /> Rastreador IG</label>
+                <label class="check-label"><input type="checkbox" id="admin-mod-influ" checked /> Influenciadoras</label>
+              </div>
+              <button type="submit" class="btn">Criar agencia</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h2>Criar Usuario e Liberar Acesso</h2>
+            <form id="form-admin-user" class="form-stack">
+              <input id="admin-user-email" type="email" placeholder="E-mail do usuario" required />
+              <input id="admin-user-senha" type="password" placeholder="Senha inicial (minimo 6)" minlength="6" required />
+              <select id="admin-user-org" required></select>
+              <select id="admin-user-papel">
+                <option value="membro">Papel: Membro</option>
+                <option value="admin">Papel: Admin da agencia</option>
+                <option value="dono">Papel: Dono</option>
+              </select>
+              <button type="submit" class="btn">Criar e vincular usuario</button>
+              <p id="admin-feedback" class="muted"></p>
+            </form>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Agencias Cadastradas</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Agencia</th>
+                  <th>Plano</th>
+                  <th>Modulos</th>
+                  <th>Status</th>
+                  <th>Acao</th>
+                </tr>
+              </thead>
+              <tbody id="tabela-admin-orgs">
+                <tr><td colspan="5" class="muted">Carregando agencias...</td></tr>
               </tbody>
             </table>
           </div>

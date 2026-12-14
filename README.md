@@ -79,6 +79,14 @@ Voce nao precisa abrir nenhum terminal manualmente:
 
 Quando o Backend e o Painel Web forem publicados na nuvem, o servico local passa a rodar apenas o **Worker** (e ja detecta automaticamente o executavel compilado `worker\dist\SonarIG-Worker.exe` se existir).
 
+## Controle de acesso (Super Admin)
+
+- O cadastro publico na tela de login e desativado (apenas usuarios liberados entram).
+- Os e-mails listados em `SUPER_ADMIN_EMAILS` no backend veem a aba exclusiva **Administracao** no painel web, onde podem:
+  - Criar novas agencias/clientes definindo plano e modulos liberados (`rastreador`, `influenciadoras` ou ambos).
+  - Criar usuarios ja confirmados e vincular diretamente a uma agencia especifica (`membro`, `admin` ou `dono`).
+  - Bloquear ou reativar o acesso de qualquer agencia com 1 clique.
+
 ## Deploy 100% online na nuvem
 
 1. **Backend (`backend/`):** suba este repositorio no GitHub (privado) e conecte no **Render** usando o arquivo `render.yaml` (ou `backend/Dockerfile` em qualquer VPS/Railway). Preencha `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `WORKER_SHARED_SECRET` e `CORS_ORIGINS` nas variaveis de ambiente do servidor.

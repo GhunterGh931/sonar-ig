@@ -9,10 +9,12 @@ const titulos = {
   rastreador: "Rastreador IG",
   influenciadoras: "Influenciadoras",
   workers: "Workers e Fila",
+  admin: "Administracao de Agencias e Usuarios",
 };
 
 let sessaoAtual = null;
 let orgAtual = null;
+let ehSuperAdmin = false;
 let canalRealtime = null;
 let intervaloAtualizacao = null;
 
@@ -169,12 +171,20 @@ async function inicializarAppLogado(sessao) {
 
   try {
     const me = await apiFetch("/api/me");
+    ehSuperAdmin = Boolean(me.super_admin);
+    document.getElementById("nav-admin").classList.toggle("hidden", !ehSuperAdmin);
+    if (ehSuperAdmin) {
+      carregarAdminOrgs();
+    }
+
     const orgs = me.organizacoes || [];
     if (!orgs.length) {
       orgAtual = null;
       document.getElementById("org-atual").textContent = "Organizacao: nenhuma";
-      document.getElementById("card-criar-org").classList.remove("hidden");
-      document.getElementById("status-worker-texto").textContent = "Crie sua organizacao acima";
+      document.getElementById("card-criar-org").classList.toggle("hidden", !ehSuperAdmin);
+      document.getElementById("status-worker-texto").textContent = ehSuperAdmin
+        ? "Crie sua organizacao acima"
+        : "Aguardando liberacao do administrador";
       return;
     }
 
@@ -233,24 +243,93 @@ document.getElementById("form-auth").addEventListener("submit", async (e) => {
   await inicializarAppLogado(data.session);
 });
 
-document.getElementById("btn-cadastrar").addEventListener("click", async () => {
-  const email = document.getElementById("auth-email").value.trim();
-  const password = document.getElementById("auth-senha").value;
-  const feedback = document.getElementById("auth-feedback");
-  if (!email || password.length < 6) {
-    feedback.textContent = "Preencha e-mail e senha (minimo 6 caracteres).";
-    return;
+async function carregarAdminOrgs() {
+  if (!ehSuperAdmin) return;
+  try {
+    const data = await apiFetch("/api/admin/organizacoes");
+    const orgs = data.organizacoes || [];
+    const sel = document.getElementById("admin-user-org");
+    sel.innerHTML = orgs
+      .map((o) => `<option value="${o.id}">${o.nome} (${o.plano})</option>`)
+      .join("");
+
+    const tbody = document.getElementById("tabela-admin-orgs");
+    if (!orgs.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="muted">Nenhuma agencia cadastrada.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = orgs
+      .map(
+        (o) => `
+        <tr>
+          <td>${o.nome}</td>
+          <td>${o.plano}</td>
+          <td>${(o.modulos_ativos || []).join(", ")}</td>
+          <td><span class="badge ${o.ativo ? "concluida" : "erro"}">${o.ativo ? "Ativa" : "Bloqueada"}</span></td>
+          <td>
+            <button class="btn btn-secondary" onclick="alternarStatusOrg('${o.id}', ${!o.ativo})">
+              ${o.ativo ? "Bloquear" : "Reativar"}
+            </button>
+          </td>
+        </tr>`
+      )
+      .join("");
+  } catch (err) {
+    document.getElementById("admin-feedback").textContent = `Erro: ${err.message}`;
   }
-  feedback.textContent = "Criando conta...";
-  const { data, error } = await sb.auth.signUp({ email, password });
-  if (error) {
-    feedback.textContent = `Erro: ${error.message}`;
-    return;
+}
+
+async function alternarStatusOrg(orgId, novoAtivo) {
+  try {
+    await apiFetch(`/api/admin/organizacoes/${orgId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ ativo: novoAtivo }),
+    });
+    await carregarAdminOrgs();
+  } catch (err) {
+    alert(`Erro ao atualizar agencia: ${err.message}`);
   }
-  if (data.session) {
-    await inicializarAppLogado(data.session);
-  } else {
-    feedback.textContent = "Conta criada! Confira seu e-mail para confirmar e depois clique em Entrar.";
+}
+
+window.alternarStatusOrg = alternarStatusOrg;
+
+document.getElementById("form-admin-org").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const nome = document.getElementById("admin-org-nome").value.trim();
+  const plano = document.getElementById("admin-org-plano").value;
+  const modulos = [];
+  if (document.getElementById("admin-mod-rastreador").checked) modulos.push("rastreador");
+  if (document.getElementById("admin-mod-influ").checked) modulos.push("influenciadoras");
+  try {
+    await apiFetch("/api/organizacoes/inicial", {
+      method: "POST",
+      body: JSON.stringify({ nome, plano, modulos_ativos: modulos }),
+    });
+    document.getElementById("admin-org-nome").value = "";
+    await carregarAdminOrgs();
+  } catch (err) {
+    alert(`Erro ao criar agencia: ${err.message}`);
+  }
+});
+
+document.getElementById("form-admin-user").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const email = document.getElementById("admin-user-email").value.trim();
+  const senha = document.getElementById("admin-user-senha").value;
+  const org_id = document.getElementById("admin-user-org").value;
+  const papel = document.getElementById("admin-user-papel").value;
+  const fb = document.getElementById("admin-feedback");
+  fb.textContent = "Criando usuario...";
+  try {
+    await apiFetch("/api/admin/usuarios", {
+      method: "POST",
+      body: JSON.stringify({ email, senha, org_id, papel }),
+    });
+    document.getElementById("admin-user-email").value = "";
+    document.getElementById("admin-user-senha").value = "";
+    fb.textContent = `Usuario ${email} criado e vinculado com sucesso!`;
+  } catch (err) {
+    fb.textContent = `Erro: ${err.message}`;
   }
 });
 
