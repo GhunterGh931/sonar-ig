@@ -18,7 +18,7 @@ app = FastAPI(title=settings.app_name, version="0.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(settings.cors_origins),
-    allow_origin_regex=r"^(chrome-extension|moz-extension)://.*$",
+    allow_origin_regex=r"^(chrome-extension://.*|moz-extension://.*|https://(www\.)?instagram\.com)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
