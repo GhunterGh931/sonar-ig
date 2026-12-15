@@ -31,6 +31,24 @@ let ultimoUserLido = "";
 let dadoAtual = null;
 let proximaSugerida = null;
 
+function formatarParagrafosConvite(texto) {
+  let s = String(texto || "").replace(/\r\n/g, "\n").trim();
+  if (!s) return "";
+  if (!s.includes("\n")) {
+    s = s
+      .replace(/(Tudo b[aã]o\?[^\n]*?|Tudo bem\?[^\n]*?)\s+(Somos|Aqui|Falo)/gi, "$1\n\n$2")
+      .replace(/(parceria com voc[eê]!|propor uma parceria[^\n]*?!)\s+/gi, "$1\n\n")
+      .replace(/\s+(Queremos te convidar|Adorar[ií]amos te receber)/gi, "\n\n$1")
+      .replace(/\s+(Oferecemos|Disponibilizamos|Para a visita)/gi, "\n\n$1")
+      .replace(/\s+(Se tiver interesse|Se curtiu|Caso tenha interesse|Se fizer sentido)/gi, "\n\n$1");
+  }
+  return s
+    .split(/\n+/)
+    .map((b) => b.trim())
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 function extrairUsernameDaUrl() {
   const partes = window.location.pathname.split("/").filter(Boolean);
   if (!partes.length) return "";
@@ -74,7 +92,7 @@ function garantirBarra() {
         dadoAtual && dadoAtual.nome
           ? String(dadoAtual.nome).trim().split(/\s+/)[0]
           : `@${ultimoUserLido}`;
-      const convite =
+      const conviteBruto =
         (dadoAtual && dadoAtual.convite_sugerido) ||
         [
           `Oi, ${nomePessoa}! Tudo bão? ☕🤎`,
@@ -83,6 +101,7 @@ function garantirBarra() {
           "Oferecemos um voucher de R$ 150 para consumir durante a visita, em troca da produção e publicação do vídeo em collab com nosso perfil.",
           "Se tiver interesse, entre em contato com a gente pelo WhatsApp: (35) 99885-5589",
         ].join("\n\n");
+      const convite = formatarParagrafosConvite(conviteBruto);
       try {
         await navigator.clipboard.writeText(convite);
       } catch {}

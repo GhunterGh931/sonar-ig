@@ -284,14 +284,33 @@ async function decidirInfluenciadora(itemId, novoStatus) {
   }
 }
 
+function formatarParagrafosConvite(texto) {
+  let s = String(texto || "").replace(/\r\n/g, "\n").trim();
+  if (!s) return "";
+  if (!s.includes("\n")) {
+    s = s
+      .replace(/(Tudo b[aã]o\?[^\n]*?|Tudo bem\?[^\n]*?)\s+(Somos|Aqui|Falo)/gi, "$1\n\n$2")
+      .replace(/(parceria com voc[eê]!|propor uma parceria[^\n]*?!)\s+/gi, "$1\n\n")
+      .replace(/\s+(Queremos te convidar|Adorar[ií]amos te receber)/gi, "\n\n$1")
+      .replace(/\s+(Oferecemos|Disponibilizamos|Para a visita)/gi, "\n\n$1")
+      .replace(/\s+(Se tiver interesse|Se curtiu|Caso tenha interesse|Se fizer sentido)/gi, "\n\n$1");
+  }
+  const blocos = s
+    .split(/\n+/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+  return blocos.join("\n\n");
+}
+
 async function copiarEMarcarConvidada(itemId) {
   const item = cacheInflus.find((x) => x.id === itemId);
   if (!item || !orgAtual) return;
-  if (item.convite_sugerido) {
-    try {
-      await navigator.clipboard.writeText(item.convite_sugerido);
-    } catch {}
-  }
+  const texto = item.convite_sugerido
+    ? formatarParagrafosConvite(item.convite_sugerido)
+    : gerarMensagemVariada(item);
+  try {
+    await navigator.clipboard.writeText(texto);
+  } catch {}
   window.open(`https://ig.me/m/${item.username}`, "_blank", "noopener");
   await decidirInfluenciadora(itemId, "convidada");
 }
@@ -659,7 +678,7 @@ function gerarMensagemVariada(item) {
   const modelos = carregarModelosSalvos();
   if (modelos.length) {
     const escolhido = _sortear(modelos);
-    return aplicarPlaceholdersModelo(escolhido.texto, item);
+    return formatarParagrafosConvite(aplicarPlaceholdersModelo(escolhido.texto, item));
   }
 
   const p1 = aplicarPlaceholdersModelo(_sortear(SAUDACOES_CONVITE), item);
@@ -668,7 +687,7 @@ function gerarMensagemVariada(item) {
   const p4 = aplicarPlaceholdersModelo(_sortear(BENEFICIOS_CONVITE), item);
   const p5 = aplicarPlaceholdersModelo(_sortear(FECHAMENTOS_CONVITE), item);
 
-  return [p1, p2, p3, p4, p5].join("\n\n");
+  return formatarParagrafosConvite([p1, p2, p3, p4, p5].join("\n\n"));
 }
 
 function _obterFilaAprovadas() {
@@ -742,10 +761,11 @@ async function enviarConviteAssistido() {
   const fila = _obterFilaAprovadas();
   if (!fila.length || !orgAtual) return;
   const atual = fila[indiceFilaConvite];
-  const texto = document.getElementById("convite-texto").value.trim();
+  const texto = formatarParagrafosConvite(document.getElementById("convite-texto").value);
   const fb = document.getElementById("convite-feedback");
 
   if (texto) {
+    document.getElementById("convite-texto").value = texto;
     try {
       await navigator.clipboard.writeText(texto);
     } catch {}
