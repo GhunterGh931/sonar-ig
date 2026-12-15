@@ -67,6 +67,63 @@ class DecidirUsernameRequest(BaseModel):
     motivo_descarte: str | None = None
 
 
+class ConfigConviteRequest(BaseModel):
+    mensagem_oficial: str = Field(min_length=5, max_length=3000)
+    marca: str = "Cheirin Bão"
+    oferta: str = "nossa campanha de Natal, que vai dar um BYD 0KM de presente! 🎄🚗"
+    voucher: str = "R$ 150"
+    whatsapp: str = "(35) 99885-5589"
+
+
+MENSAGEM_CONVITE_PADRAO = "\n\n".join(
+    [
+        "Oi! Tudo bão? ☕🤎",
+        "Somos da equipe Cheirin Bão! Gostamos muito do seu perfil e adoraríamos propor uma parceria com você!",
+        "Queremos te convidar para visitar uma de nossas unidades e produzir um vídeo mostrando sua experiência, o ambiente e os sabores que experimentar, além de apresentar nossa campanha de Natal, que vai dar um BYD 0KM de presente! 🎄🚗",
+        "Oferecemos um voucher de R$ 150 para consumir durante a visita, em troca da produção e publicação do vídeo em collab com nosso perfil.",
+        "Se tiver interesse, entre em contato com a gente pelo WhatsApp: (35) 99885-5589.",
+    ]
+)
+
+
+def _resolver_org_real(sb: Any, org_id: str) -> str:
+    if org_id != "todas":
+        return org_id
+    orgs = (
+        sb.table("organizacoes")
+        .select("id")
+        .eq("ativo", True)
+        .order("criado_em")
+        .limit(1)
+        .execute()
+        .data
+    )
+    return orgs[0]["id"] if orgs else "global"
+
+
+def _ler_config_convite(sb: Any, org_id: str) -> dict[str, Any]:
+    alvo = _resolver_org_real(sb, org_id)
+    chave = f"config-convite-{alvo}"
+    res = (
+        sb.table("workers_status")
+        .select("detalhes")
+        .eq("worker_id", chave)
+        .limit(1)
+        .execute()
+    )
+    if res.data and isinstance(res.data[0].get("detalhes"), dict):
+        det = res.data[0]["detalhes"]
+        if det.get("mensagem_oficial"):
+            return det
+    return {
+        "mensagem_oficial": MENSAGEM_CONVITE_PADRAO,
+        "marca": "Cheirin Bão",
+        "oferta": "nossa campanha de Natal, que vai dar um BYD 0KM de presente! 🎄🚗",
+        "voucher": "R$ 150",
+        "whatsapp": "(35) 99885-5589",
+    }
+
+
 class AtualizarInfluenciadoraRequest(BaseModel):
     status: str = Field(pattern="^(sugerida|aprovada|descartada|convidada|visitou)$")
     motivo_descarte: str | None = None
@@ -374,6 +431,7 @@ def listar_tarefas(
     workers = (
         sb.table("workers_status")
         .select("*")
+        .not_.like("worker_id", "config-convite-%")
         .order("ultimo_ping", desc=True)
         .limit(10)
         .execute()
@@ -520,6 +578,48 @@ def _sincronizar_linha_google_sheet(item: dict[str, Any]) -> bool:
         return False
 
 
+@app.get("/api/config/convite/{org_id}")
+def obter_config_convite(
+    org_id: str,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    _garantir_membro(sb, org_id, usuario)
+    return {"config": _ler_config_convite(sb, org_id)}
+
+
+@app.put("/api/config/convite/{org_id}")
+def salvar_config_convite(
+    org_id: str,
+    body: ConfigConviteRequest,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    _garantir_membro(sb, org_id, usuario)
+    alvo = _resolver_org_real(sb, org_id)
+    chave = f"config-convite-{alvo}"
+    detalhes = {
+        "mensagem_oficial": body.mensagem_oficial.strip(),
+        "marca": body.marca.strip(),
+        "oferta": body.oferta.strip(),
+        "voucher": body.voucher.strip(),
+        "whatsapp": body.whatsapp.strip(),
+    }
+    sb.table("workers_status").upsert(
+        {
+            "worker_id": chave,
+            "org_id": alvo if alvo != "global" else None,
+            "nome_maquina": "config-nuvem",
+            "sistema_operacional": "cloud",
+            "status": "pausado",
+            "ultimo_ping": datetime.now(timezone.utc).isoformat(),
+            "detalhes": detalhes,
+        },
+        on_conflict="worker_id",
+    ).execute()
+    return {"ok": True, "config": detalhes}
+
+
 @app.get("/api/influenciadoras/{org_id}/por-username/{username}")
 def obter_influenciadora_por_username(
     org_id: str,
@@ -547,7 +647,12 @@ def obter_influenciadora_por_username(
     if org_id != "todas":
         q_prox = q_prox.eq("org_id", org_id)
     prox = (q_prox.execute().data or [None])[0]
-    return {"influenciadora": item, "proxima": prox}
+    cfg_convite = _ler_config_convite(sb, org_id)
+    return {
+        "influenciadora": item,
+        "proxima": prox,
+        "mensagem_oficial": cfg_convite.get("mensagem_oficial") or MENSAGEM_CONVITE_PADRAO,
+    }
 
 
 @app.post("/api/influenciadoras/{org_id}/decidir-por-username")

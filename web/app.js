@@ -120,6 +120,7 @@ async function cancelarTarefa(tarefaId) {
     await apiFetch(`/api/tarefas/${orgAtual.id}/${tarefaId}/cancelar`, {
       method: "POST",
     });
+    await carregarConfigConviteNuvem();
     await carregarDadosOrganizacao();
   } catch (err) {
     alert(`Erro ao cancelar tarefa: ${err.message}`);
@@ -261,6 +262,7 @@ async function alternarPerfil(perfilId, monitorar) {
       method: "PATCH",
       body: JSON.stringify({ monitorar }),
     });
+    await carregarConfigConviteNuvem();
     await carregarDadosOrganizacao();
   } catch (err) {
     alert(`Erro ao atualizar perfil: ${err.message}`);
@@ -278,6 +280,7 @@ async function decidirInfluenciadora(itemId, novoStatus) {
       method: "PATCH",
       body: JSON.stringify({ status: novoStatus, motivo_descarte: motivo }),
     });
+    await carregarConfigConviteNuvem();
     await carregarDadosOrganizacao();
   } catch (err) {
     alert(`Erro ao atualizar influenciadora: ${err.message}`);
@@ -693,13 +696,68 @@ document.getElementById("form-salvar-modelo").addEventListener("submit", (e) => 
   atualizarCardConvite(true);
 });
 
+let mensagemOficialNuvem = "";
+
+async function carregarConfigConviteNuvem() {
+  if (!orgAtual) return;
+  try {
+    const data = await apiFetch(`/api/config/convite/${orgAtual.id}`);
+    const cfg = data.config || {};
+    if (cfg.mensagem_oficial) {
+      mensagemOficialNuvem = cfg.mensagem_oficial;
+    }
+    if (cfg.marca && document.getElementById("convite-marca-nome")) {
+      document.getElementById("convite-marca-nome").value = cfg.marca;
+    }
+    if (cfg.oferta && document.getElementById("convite-oferta")) {
+      document.getElementById("convite-oferta").value = cfg.oferta;
+    }
+    if (cfg.voucher && document.getElementById("convite-voucher")) {
+      document.getElementById("convite-voucher").value = cfg.voucher;
+    }
+    if (cfg.whatsapp && document.getElementById("convite-whatsapp")) {
+      document.getElementById("convite-whatsapp").value = cfg.whatsapp;
+    }
+  } catch {}
+}
+
+async function salvarMensagemOficialNuvem() {
+  if (!orgAtual) return;
+  const texto = formatarParagrafosConvite(document.getElementById("convite-texto").value);
+  if (!texto) {
+    alert("Escreva a mensagem antes de salvar na nuvem.");
+    return;
+  }
+  const fb = document.getElementById("convite-feedback");
+  fb.textContent = "Salvando mensagem oficial na nuvem...";
+  try {
+    await apiFetch(`/api/config/convite/${orgAtual.id}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        mensagem_oficial: texto,
+        marca: document.getElementById("convite-marca-nome")?.value || "Cheirin Bão",
+        oferta: document.getElementById("convite-oferta")?.value || "",
+        voucher: document.getElementById("convite-voucher")?.value || "R$ 150",
+        whatsapp: document.getElementById("convite-whatsapp")?.value || "(35) 99885-5589",
+      }),
+    });
+    mensagemOficialNuvem = texto;
+    fb.textContent = "Mensagem oficial salva na nuvem! A extensao de todos ja vai usar este texto automaticamente.";
+  } catch (err) {
+    fb.textContent = `Erro ao salvar na nuvem: ${err.message}`;
+  }
+}
+
+window.salvarMensagemOficialNuvem = salvarMensagemOficialNuvem;
+
 function gerarMensagemVariada(item) {
   const modelos = carregarModelosSalvos();
   if (modelos.length) {
     const escolhido = _sortear(modelos);
     return formatarParagrafosConvite(aplicarPlaceholdersModelo(escolhido.texto, item));
   }
-  return formatarParagrafosConvite(aplicarPlaceholdersModelo(MENSAGEM_ORIGINAL_CONVITE, item));
+  const base = mensagemOficialNuvem || MENSAGEM_ORIGINAL_CONVITE;
+  return formatarParagrafosConvite(aplicarPlaceholdersModelo(base, item));
 }
 
 function _obterFilaAprovadas() {
@@ -920,6 +978,7 @@ async function inicializarAppLogado(sessao) {
       localStorage.setItem("sonar_ext_bridge", JSON.stringify(dadosExt));
     } catch {}
     window.postMessage({ tipo: "SONAR_IG_SYNC_SESSAO", sessao: dadosExt }, window.location.origin);
+    await carregarConfigConviteNuvem();
     await carregarDadosOrganizacao();
     iniciarRealtime();
     if (intervaloAtualizacao) clearInterval(intervaloAtualizacao);
@@ -948,6 +1007,7 @@ async function enfileirarTarefa(modulo, tipoTarefa, parametros = {}) {
       method: "POST",
       body: JSON.stringify({ org_id: targetOrgId, modulo, tipo_tarefa: tipoTarefa, parametros }),
     });
+    await carregarConfigConviteNuvem();
     await carregarDadosOrganizacao();
     selecionarAba("workers");
   } catch (err) {
@@ -1158,6 +1218,7 @@ document.getElementById("form-add-perfil").addEventListener("submit", async (e) 
     });
     document.getElementById("input-perfil-user").value = "";
     document.getElementById("input-perfil-marca").value = "";
+    await carregarConfigConviteNuvem();
     await carregarDadosOrganizacao();
   } catch (err) {
     alert(`Erro ao salvar perfil: ${err.message}`);
