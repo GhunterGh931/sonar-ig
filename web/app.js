@@ -292,12 +292,8 @@ async function copiarEMarcarConvidada(itemId) {
       await navigator.clipboard.writeText(item.convite_sugerido);
     } catch {}
   }
+  window.open(`https://ig.me/m/${item.username}`, "_blank", "noopener");
   await decidirInfluenciadora(itemId, "convidada");
-  alert(
-    item.convite_sugerido
-      ? `Convite de @${item.username} copiado e status atualizado para CONVIDADA!`
-      : `@${item.username} marcada como CONVIDADA!`
-  );
 }
 
 function _baixarArquivo(nomeArquivo, conteudo, mime) {
@@ -726,6 +722,10 @@ function atualizarCardConvite(forcarNovaVariacao) {
   elTitulo.textContent = `@${atual.username}${atual.nome ? ` (${atual.nome})` : ""}`;
   document.getElementById("convite-perfil-meta").textContent =
     `Nota IA: ${atual.nota_ia ?? "-"} | Seguidores: ${atual.seguidores ? Number(atual.seguidores).toLocaleString("pt-BR") : "-"}${atual.justificativa_ia ? ` | ${String(atual.justificativa_ia).slice(0, 120)}` : ""}`;
+  const linkPerfil = document.getElementById("link-ver-perfil-convite");
+  if (linkPerfil) {
+    linkPerfil.href = `https://instagram.com/${atual.username}`;
+  }
 
   if (forcarNovaVariacao || ultimoPerfilConviteId !== atual.id) {
     ultimoPerfilConviteId = atual.id;
@@ -753,8 +753,8 @@ async function enviarConviteAssistido() {
     } catch {}
   }
 
-  window.open(`https://instagram.com/${atual.username}`, "_blank", "noopener");
-  fb.textContent = `Mensagem copiada para @${atual.username}! Na aba do Instagram que abriu, clique em Enviar mensagem, aperte Ctrl+V e Enter.`;
+  window.open(`https://ig.me/m/${atual.username}`, "_blank", "noopener");
+  fb.textContent = `Mensagem copiada e chat DM aberto para @${atual.username}! Na aba que abriu, aperte Ctrl+V e Enter.`;
 
   await decidirInfluenciadora(atual.id, "convidada");
   ultimoPerfilConviteId = null;
