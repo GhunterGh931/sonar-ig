@@ -47,6 +47,7 @@
         <button class="nav-btn active" data-tab="visao-geral">Visao Geral</button>
         <button class="nav-btn" data-tab="rastreador" data-modulo="rastreador">Rastreador IG</button>
         <button class="nav-btn" data-tab="influenciadoras" data-modulo="influenciadoras">Influenciadoras</button>
+        <button class="nav-btn" data-tab="convites" data-modulo="influenciadoras">Envio de Convites (50/dia)</button>
         <button class="nav-btn" data-tab="workers">Workers e Fila</button>
         <button class="nav-btn hidden" id="nav-admin" data-tab="admin">Administracao</button>
       </nav>
@@ -306,6 +307,68 @@
               </tbody>
             </table>
           </div>
+        </div>
+      </section>
+
+      <!-- ABA: ENVIO DE CONVITES ASSISTIDO (META 50/DIA) -->
+      <section id="tab-convites" class="tab-content hidden">
+        <div class="stats-grid">
+          <div class="stat-card">
+            <span class="muted">Enviados hoje (Meta 50)</span>
+            <strong id="kpi-convites-hoje">0 / 50</strong>
+          </div>
+          <div class="stat-card">
+            <span class="muted">Aprovadas na fila</span>
+            <strong id="kpi-fila-aprovadas">0</strong>
+          </div>
+          <div class="stat-card">
+            <span class="muted">Restante para meta</span>
+            <strong id="kpi-meta-restante">50</strong>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="topbar">
+            <div>
+              <h2>Progresso da Meta Diaria</h2>
+              <p class="muted">Fluxo assistido no navegador da Social Media: copia mensagem unica variada, abre o Instagram e marca como convidada na hora.</p>
+            </div>
+            <span class="badge concluida" id="convite-meta-pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="convite-meta-bar" style="width: 0%; background: var(--success);"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Configuracao da Proposta (usada nas variacoes)</h3>
+          <div class="inline-form">
+            <input id="convite-marca-nome" type="text" value="Cheirin Bao" placeholder="Nome da marca" style="flex:1; min-width:180px;" />
+            <input id="convite-oferta" type="text" value="uma experiencia especial com voucher em uma de nossas lojas" placeholder="Proposta / beneficio da parceria" style="flex:2; min-width:260px;" />
+            <button type="button" class="btn btn-secondary" onclick="atualizarCardConvite(true)">Aplicar nas variacoes</button>
+          </div>
+        </div>
+
+        <div class="card" id="card-disparo-atual">
+          <div class="topbar">
+            <div>
+              <h2 id="convite-perfil-titulo">Carregando fila de aprovadas...</h2>
+              <p id="convite-perfil-meta" class="muted"></p>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="atualizarCardConvite(true)">Gerar outra variacao</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="pularConviteAtual()">Pular</button>
+            </div>
+          </div>
+
+          <textarea id="convite-texto" rows="5" placeholder="A mensagem variada aparece aqui..."></textarea>
+
+          <div class="actions">
+            <button type="button" class="btn" id="btn-enviar-convite-assistido" onclick="enviarConviteAssistido()">
+              Copiar mensagem e Abrir Instagram (Marcar Convidada)
+            </button>
+          </div>
+          <p id="convite-feedback" class="muted"></p>
         </div>
       </section>
 

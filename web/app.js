@@ -8,6 +8,7 @@ const titulos = {
   "visao-geral": "Visao Geral",
   rastreador: "Rastreador IG",
   influenciadoras: "Influenciadoras",
+  convites: "Envio de Convites (Meta 50/dia)",
   workers: "Workers e Fila",
   admin: "Administracao de Agencias e Usuarios",
 };
@@ -512,6 +513,162 @@ function confirmarExportacao() {
 document.getElementById("exp-nota-min").addEventListener("input", atualizarListaExportacao);
 document.getElementById("exp-busca-perfil").addEventListener("input", atualizarListaExportacao);
 
+const SAUDACOES_CONVITE = [
+  "Oi, {nome}! Tudo bao por ai?",
+  "Ola, {nome}! Tudo bem com voce?",
+  "Oii {nome}, tudo certo?",
+  "Oi {nome}! Como voce esta?",
+  "Ola {nome}, tudo joia por ai?",
+  "Oi, {nome}! Passando aqui rapidinho.",
+];
+
+const ELOGIOS_CONVITE = [
+  "Acompanhamos seus conteudos por aqui e curtimos muito a sua energia!",
+  "Adoramos o jeito leve e autentico dos seus videos no Instagram!",
+  "Seu perfil chamou muito a nossa atencao pelo conteudo real do dia a dia!",
+  "Vimos seus Reels por aqui e achamos que tem tudo a ver com a nossa marca!",
+  "Gostamos demais da sua comunicacao e da conexao com o seu publico!",
+];
+
+const PROPOSTAS_CONVITE = [
+  "Somos da equipe {marca} e queriamos te convidar para {oferta}.",
+  "Aqui e da equipe {marca}! Estamos selecionando alguns perfis especiais para {oferta}.",
+  "Falo em nome do time {marca}: adorariamos ter voce com a gente em {oferta}.",
+  "Somos do {marca} e pensamos no seu perfil para participar de {oferta}.",
+];
+
+const FECHAMENTOS_CONVITE = [
+  "Topa saber mais detalhes?",
+  "Posso te contar como funciona?",
+  "Faz sentido conversarmos sobre essa parceria?",
+  "Se curtir a ideia, me responde aqui que te passo tudo certinho!",
+  "Me avisa se fizer sentido para voce que ja te mando os detalhes!",
+];
+
+let indiceFilaConvite = 0;
+let ultimoPerfilConviteId = null;
+const puladosConvite = new Set();
+
+function _primeiroNome(item) {
+  const bruto = String(item.nome || "").trim();
+  if (bruto) {
+    const primeiro = bruto.split(/\s+/)[0].replace(/[^A-Za-zÀ-ÿ]/g, "");
+    if (primeiro.length >= 2) {
+      return primeiro.charAt(0).toUpperCase() + primeiro.slice(1).toLowerCase();
+    }
+  }
+  return `@${item.username}`;
+}
+
+function _sortear(lista) {
+  return lista[Math.floor(Math.random() * lista.length)];
+}
+
+function gerarMensagemVariada(item) {
+  const nome = _primeiroNome(item);
+  const marca = (document.getElementById("convite-marca-nome")?.value || "Cheirin Bao").trim();
+  const oferta = (
+    document.getElementById("convite-oferta")?.value ||
+    "uma experiencia especial com voucher em uma de nossas lojas"
+  ).trim();
+
+  const saudacao = _sortear(SAUDACOES_CONVITE).replace("{nome}", nome);
+  const elogio = _sortear(ELOGIOS_CONVITE);
+  const proposta = _sortear(PROPOSTAS_CONVITE)
+    .replace("{marca}", marca)
+    .replace("{oferta}", oferta);
+  const fechamento = _sortear(FECHAMENTOS_CONVITE);
+
+  return `${saudacao}\n\n${elogio} ${proposta}\n\n${fechamento}`;
+}
+
+function _obterFilaAprovadas() {
+  return cacheInflus
+    .filter((i) => i.status === "aprovada" && !puladosConvite.has(i.id))
+    .sort((a, b) => (b.nota_ia ?? -1) - (a.nota_ia ?? -1));
+}
+
+function _contarConvidadasHoje() {
+  const hoje = new Date().toISOString().slice(0, 10);
+  return cacheInflus.filter(
+    (i) => i.status === "convidada" && String(i.atualizado_em || "").slice(0, 10) === hoje
+  ).length;
+}
+
+function atualizarCardConvite(forcarNovaVariacao) {
+  const elTitulo = document.getElementById("convite-perfil-titulo");
+  if (!elTitulo) return;
+
+  const meta = 50;
+  const hoje = _contarConvidadasHoje();
+  const fila = _obterFilaAprovadas();
+  const pct = Math.min(100, Math.round((hoje / meta) * 100));
+
+  document.getElementById("kpi-convites-hoje").textContent = `${hoje} / ${meta}`;
+  document.getElementById("kpi-fila-aprovadas").textContent = String(fila.length);
+  document.getElementById("kpi-meta-restante").textContent = String(Math.max(0, meta - hoje));
+  document.getElementById("convite-meta-pct").textContent = `${pct}%`;
+  document.getElementById("convite-meta-bar").style.width = `${pct}%`;
+
+  const btnEnviar = document.getElementById("btn-enviar-convite-assistido");
+  const txtArea = document.getElementById("convite-texto");
+
+  if (!fila.length) {
+    ultimoPerfilConviteId = null;
+    elTitulo.textContent = "Nenhuma influenciadora aprovada aguardando envio";
+    document.getElementById("convite-perfil-meta").textContent =
+      "Va na aba Influenciadoras e clique em Aprovar nos perfis que deseja colocar nesta fila de 50/dia.";
+    txtArea.value = "";
+    btnEnviar.disabled = true;
+    return;
+  }
+
+  btnEnviar.disabled = false;
+  if (indiceFilaConvite >= fila.length) indiceFilaConvite = 0;
+  const atual = fila[indiceFilaConvite];
+
+  elTitulo.textContent = `@${atual.username}${atual.nome ? ` (${atual.nome})` : ""}`;
+  document.getElementById("convite-perfil-meta").textContent =
+    `Nota IA: ${atual.nota_ia ?? "-"} | Seguidores: ${atual.seguidores ? Number(atual.seguidores).toLocaleString("pt-BR") : "-"}${atual.justificativa_ia ? ` | ${String(atual.justificativa_ia).slice(0, 120)}` : ""}`;
+
+  if (forcarNovaVariacao || ultimoPerfilConviteId !== atual.id) {
+    ultimoPerfilConviteId = atual.id;
+    txtArea.value = gerarMensagemVariada(atual);
+  }
+}
+
+function pularConviteAtual() {
+  const fila = _obterFilaAprovadas();
+  if (!fila.length) return;
+  puladosConvite.add(fila[indiceFilaConvite].id);
+  atualizarCardConvite(true);
+}
+
+async function enviarConviteAssistido() {
+  const fila = _obterFilaAprovadas();
+  if (!fila.length || !orgAtual) return;
+  const atual = fila[indiceFilaConvite];
+  const texto = document.getElementById("convite-texto").value.trim();
+  const fb = document.getElementById("convite-feedback");
+
+  if (texto) {
+    try {
+      await navigator.clipboard.writeText(texto);
+    } catch {}
+  }
+
+  window.open(`https://instagram.com/${atual.username}`, "_blank", "noopener");
+  fb.textContent = `Mensagem copiada para @${atual.username}! Na aba do Instagram que abriu, clique em Enviar mensagem, aperte Ctrl+V e Enter.`;
+
+  await decidirInfluenciadora(atual.id, "convidada");
+  ultimoPerfilConviteId = null;
+  atualizarCardConvite(true);
+}
+
+window.atualizarCardConvite = atualizarCardConvite;
+window.pularConviteAtual = pularConviteAtual;
+window.enviarConviteAssistido = enviarConviteAssistido;
+
 window.alternarPerfil = alternarPerfil;
 window.decidirInfluenciadora = decidirInfluenciadora;
 window.copiarEMarcarConvidada = copiarEMarcarConvidada;
@@ -535,6 +692,7 @@ async function carregarDadosOrganizacao() {
     renderizarTabelaTarefas(fila.tarefas || []);
     renderizarPerfis();
     renderizarInfluenciadoras();
+    atualizarCardConvite(false);
 
     const dot = document.getElementById("status-worker-dot");
     const texto = document.getElementById("status-worker-texto");

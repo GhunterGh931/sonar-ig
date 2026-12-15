@@ -94,6 +94,9 @@ Quando o Backend e o Painel Web forem publicados na nuvem, o servico local passa
   - Seletor no menu lateral para alternar entre **Todas as agencias (todos os leads, perfis e tarefas juntos)** ou filtrar uma agencia especifica.
   - Aba exclusiva **Administracao** para criar novas agencias/clientes (plano e modulos), adicionar usuarios ja vinculados a cada agencia (`membro`, `admin` ou `dono`) e bloquear ou reativar acessos com 1 clique.
 
+- **Exportacao personalizada de relatorios:** modal para escolher formato (CSV/Excel ou Markdown), grupos/status, nota IA minima, colunas e perfis individuais.
+- **Envio de Convites Assistido (meta 50/dia):** fila das influenciadoras aprovadas com gerador automatico de variacoes de mensagem (variando saudacao, primeiro nome, elogio, proposta e fechamento), contador diario (0/50) e botao 1-clique para copiar a mensagem, abrir o Instagram no navegador da Social Media e marcar automaticamente como `convidada` (atualizando Supabase e Google Sheets).
+
 ## Deploy 100% online na nuvem
 
 1. **Backend (`backend/`):** suba este repositorio no GitHub (privado) e conecte no **Render** usando o arquivo `render.yaml` (ou `backend/Dockerfile` em qualquer VPS/Railway). Preencha `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `WORKER_SHARED_SECRET` e `CORS_ORIGINS` nas variaveis de ambiente do servidor.
