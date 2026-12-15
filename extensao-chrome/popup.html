@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Sonar IG</title>
+  <style>
+    body {
+      width: 300px;
+      margin: 0;
+      padding: 16px;
+      background: #0b0f17;
+      color: #eef2ff;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    h3 { margin: 0 0 8px 0; font-size: 1rem; }
+    p { margin: 0 0 12px 0; font-size: 0.82rem; color: #94a3b8; }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      margin-bottom: 10px;
+      padding: 9px 10px;
+      border-radius: 8px;
+      border: 1px solid #25324a;
+      background: #192234;
+      color: #eef2ff;
+    }
+    button {
+      width: 100%;
+      padding: 9px 12px;
+      border: none;
+      border-radius: 8px;
+      background: #3b82f6;
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.sec {
+      background: #192234;
+      border: 1px solid #25324a;
+      margin-top: 8px;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <h3>Sonar IG (Extensao)</h3>
+  <div id="view-login">
+    <p>Entre com seu login do Sonar IG para ativar os botoes dentro do Instagram.</p>
+    <input id="email" type="email" placeholder="E-mail" />
+    <input id="senha" type="password" placeholder="Senha" />
+    <button id="btn-entrar">Entrar</button>
+    <p id="msg" style="margin-top:8px;"></p>
+  </div>
+  <div id="view-logado" class="hidden">
+    <p id="status-user">Conectado!</p>
+    <button class="sec" id="btn-sair">Sair</button>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

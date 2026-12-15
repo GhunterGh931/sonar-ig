@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Sonar IG - Aprovacao no Instagram",
+  "version": "1.0.0",
+  "description": "Exibe botoes flutuantes de Aprovar, Reprovar e Convite + DM direto nos perfis do Instagram, sincronizados com o Sonar IG.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://www.instagram.com/*",
+    "https://sonar-ig-backend.onrender.com/*",
+    "https://sonyhwngwnsndzxtnifq.supabase.co/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Sonar IG"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.instagram.com/*"],
+      "css": ["content.css"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

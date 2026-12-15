@@ -95,7 +95,8 @@ Quando o Backend e o Painel Web forem publicados na nuvem, o servico local passa
   - Aba exclusiva **Administracao** para criar novas agencias/clientes (plano e modulos), adicionar usuarios ja vinculados a cada agencia (`membro`, `admin` ou `dono`) e bloquear ou reativar acessos com 1 clique.
 
 - **Exportacao personalizada de relatorios:** modal para escolher formato (CSV/Excel ou Markdown), grupos/status, nota IA minima, colunas e perfis individuais.
-- **Envio de Convites Assistido (meta 50/dia):** fila das influenciadoras aprovadas com gerador automatico de variacoes de mensagem (variando saudacao, primeiro nome, elogio, proposta e fechamento), contador diario (0/50) e botao 1-clique para copiar a mensagem, abrir o Instagram no navegador da Social Media e marcar automaticamente como `convidada` (atualizando Supabase e Google Sheets).
+- **Envio de Convites Assistido (meta 50/dia):** fila das influenciadoras aprovadas com gerador automatico de variacoes de mensagem (variando saudacao, primeiro nome, elogio, proposta e fechamento), contador diario (0/50) e botao 1-clique para copiar a mensagem, abrir o chat DM (`ig.me/m/@perfil`) e marcar automaticamente como `convidada`.
+- **Extensao Chrome/Edge (`extensao-chrome/`):** barra flutuante em tema escuro direto dentro do `instagram.com` com **Aprovar**, **Convite + DM**, **Reprovar (com motivo)** e **avanco automatico para o proximo perfil sugerido da fila**. Para instalar: abra `chrome://extensions` (ou `edge://extensions`), ative **Modo do desenvolvedor** e clique em **Carregar sem compactacao** apontando para a pasta `extensao-chrome/`.
 
 ## Deploy 100% online na nuvem
 

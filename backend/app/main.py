@@ -18,6 +18,7 @@ app = FastAPI(title=settings.app_name, version="0.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(settings.cors_origins),
+    allow_origin_regex=r"^(chrome-extension|moz-extension)://.*$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -58,6 +59,12 @@ class CriarPerfilRequest(BaseModel):
 
 class AtualizarPerfilRequest(BaseModel):
     monitorar: bool
+
+
+class DecidirUsernameRequest(BaseModel):
+    username: str = Field(min_length=2, max_length=80)
+    status: str = Field(pattern="^(sugerida|aprovada|descartada|convidada|visitou)$")
+    motivo_descarte: str | None = None
 
 
 class AtualizarInfluenciadoraRequest(BaseModel):
@@ -511,6 +518,73 @@ def _sincronizar_linha_google_sheet(item: dict[str, Any]) -> bool:
         return resp.status_code == 200
     except Exception:
         return False
+
+
+@app.get("/api/influenciadoras/{org_id}/por-username/{username}")
+def obter_influenciadora_por_username(
+    org_id: str,
+    username: str,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    _garantir_membro(sb, org_id, usuario)
+    user = username.strip().lstrip("@").lower()
+    q = sb.table("influenciadoras").select("*").eq("username", user)
+    if org_id != "todas":
+        q = q.eq("org_id", org_id)
+    res = q.limit(1).execute()
+    item = (res.data or [None])[0]
+
+    q_prox = (
+        sb.table("influenciadoras")
+        .select("username,nota_ia")
+        .eq("status", "sugerida")
+        .not_.is_("nota_ia", "null")
+        .neq("username", user)
+        .order("nota_ia", desc=True)
+        .limit(1)
+    )
+    if org_id != "todas":
+        q_prox = q_prox.eq("org_id", org_id)
+    prox = (q_prox.execute().data or [None])[0]
+    return {"influenciadora": item, "proxima": prox}
+
+
+@app.post("/api/influenciadoras/{org_id}/decidir-por-username")
+def decidir_influenciadora_por_username(
+    org_id: str,
+    body: DecidirUsernameRequest,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    _garantir_membro(sb, org_id, usuario)
+    user = body.username.strip().lstrip("@").lower()
+
+    target_org = org_id
+    if target_org == "todas":
+        orgs = sb.table("organizacoes").select("id").eq("ativo", True).order("criado_em").limit(1).execute().data
+        if not orgs:
+            raise HTTPException(status_code=400, detail="Nenhuma organizacao ativa encontrada.")
+        target_org = orgs[0]["id"]
+
+    res = (
+        sb.table("influenciadoras")
+        .upsert(
+            {
+                "org_id": target_org,
+                "username": user,
+                "status": body.status,
+                "motivo_descarte": body.motivo_descarte,
+                "origem": "extensao",
+                "atualizado_em": datetime.now(timezone.utc).isoformat(),
+            },
+            on_conflict="org_id,username",
+        )
+        .execute()
+    )
+    atualizado = (res.data or [{}])[0]
+    sincronizado_sheet = _sincronizar_linha_google_sheet(atualizado) if atualizado else False
+    return {"influenciadora": atualizado, "google_sheets_atualizado": sincronizado_sheet}
 
 
 @app.patch("/api/influenciadoras/{org_id}/{item_id}")

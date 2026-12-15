@@ -1,0 +1,175 @@
+const API_URL = "https://sonar-ig-backend.onrender.com";
+
+const ROTAS_IGNORADAS = new Set([
+  "", "explore", "reels", "direct", "accounts", "stories", "p", "reel", "tv", "emails", "legal",
+]);
+
+let ultimoUserLido = "";
+let dadoAtual = null;
+let proximaSugerida = null;
+
+function extrairUsernameDaUrl() {
+  const partes = window.location.pathname.split("/").filter(Boolean);
+  if (!partes.length) return "";
+  const primeiro = partes[0].toLowerCase();
+  if (ROTAS_IGNORADAS.has(primeiro)) return "";
+  if (!/^[a-z0-9._]{2,40}$/.test(primeiro)) return "";
+  return primeiro;
+}
+
+function garantirBarra() {
+  let barra = document.getElementById("sonar-ig-barra");
+  if (!barra) {
+    barra = document.createElement("div");
+    barra.id = "sonar-ig-barra";
+    barra.innerHTML = `
+      <div class="sonar-top">
+        <span class="sonar-title" id="sonar-user">Sonar IG</span>
+        <span class="sonar-badge" id="sonar-status">...</span>
+      </div>
+      <div class="sonar-sub" id="sonar-meta">Carregando dados...</div>
+      <div class="sonar-actions">
+        <button class="s-ok" id="sonar-btn-aprovar">Aprovar</button>
+        <button class="s-dm" id="sonar-btn-convite">Convite + DM</button>
+        <button class="s-no" id="sonar-btn-reprovar">Reprovar</button>
+        <button class="s-sec" id="sonar-btn-proxima">Proxima</button>
+      </div>
+      <label class="sonar-sub" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+        <input type="checkbox" id="sonar-auto-pular" checked />
+        Pular automaticamente para a proxima apos decidir
+      </label>
+    `;
+    document.body.appendChild(barra);
+
+    document.getElementById("sonar-btn-aprovar").onclick = () => enviarDecisao("aprovada");
+    document.getElementById("sonar-btn-reprovar").onclick = () => {
+      const motivo = window.prompt("Motivo da reprovacao (opcional):") || null;
+      enviarDecisao("descartada", motivo);
+    };
+    document.getElementById("sonar-btn-convite").onclick = async () => {
+      const convite =
+        (dadoAtual && dadoAtual.convite_sugerido) ||
+        `Oi, @${ultimoUserLido}! Tudo bao? Adoramos seu perfil no Instagram e queriamos conversar sobre uma parceria!`;
+      try {
+        await navigator.clipboard.writeText(convite);
+      } catch {}
+      await enviarDecisao("convidada");
+      window.open(`https://ig.me/m/${ultimoUserLido}`, "_blank", "noopener");
+    };
+    document.getElementById("sonar-btn-proxima").onclick = () => {
+      if (proximaSugerida && proximaSugerida.username) {
+        window.location.href = `https://www.instagram.com/${proximaSugerida.username}/`;
+      } else {
+        document.getElementById("sonar-meta").textContent = "Nenhuma proxima sugerida na fila agora.";
+      }
+    };
+  }
+  return barra;
+}
+
+function obterSessao() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get(["sonar_sessao"], (res) => resolve(res.sonar_sessao || null));
+  });
+}
+
+async function carregarPerfilAtual() {
+  const user = extrairUsernameDaUrl();
+  const barraExistente = document.getElementById("sonar-ig-barra");
+  if (!user) {
+    if (barraExistente) barraExistente.style.display = "none";
+    ultimoUserLido = "";
+    return;
+  }
+
+  const barra = garantirBarra();
+  barra.style.display = "flex";
+  if (user === ultimoUserLido) return;
+  ultimoUserLido = user;
+
+  document.getElementById("sonar-user").textContent = `@${user}`;
+  document.getElementById("sonar-status").textContent = "Carregando...";
+  document.getElementById("sonar-meta").textContent = "Consultando Sonar IG...";
+
+  const sessao = await obterSessao();
+  if (!sessao || !sessao.access_token) {
+    document.getElementById("sonar-status").textContent = "Sem login";
+    document.getElementById("sonar-meta").textContent =
+      "Clique no icone da extensao Sonar IG na barra do navegador para entrar.";
+    return;
+  }
+
+  try {
+    const resp = await fetch(
+      `${API_URL}/api/influenciadoras/${sessao.org_id || "todas"}/por-username/${encodeURIComponent(user)}`,
+      { headers: { Authorization: `Bearer ${sessao.access_token}` } }
+    );
+    const data = await resp.json();
+    dadoAtual = data.influenciadora || null;
+    proximaSugerida = data.proxima || null;
+
+    if (dadoAtual) {
+      document.getElementById("sonar-status").textContent =
+        `${dadoAtual.status}${dadoAtual.nota_ia != null ? ` | Nota ${dadoAtual.nota_ia}` : ""}`;
+      document.getElementById("sonar-meta").textContent =
+        dadoAtual.justificativa_ia
+          ? String(dadoAtual.justificativa_ia).slice(0, 140)
+          : `Perfil cadastrado no Sonar IG (${dadoAtual.seguidores || "-"} seg).`;
+    } else {
+      document.getElementById("sonar-status").textContent = "Novo perfil";
+      document.getElementById("sonar-meta").textContent =
+        "Ainda nao esta na base. Clique em Aprovar, Convite + DM ou Reprovar para salvar.";
+    }
+  } catch {
+    document.getElementById("sonar-status").textContent = "Offline";
+    document.getElementById("sonar-meta").textContent = "Nao foi possivel conectar ao Sonar IG agora.";
+  }
+}
+
+async function enviarDecisao(statusNovo, motivo = null) {
+  if (!ultimoUserLido) return;
+  const sessao = await obterSessao();
+  if (!sessao || !sessao.access_token) {
+    alert("Faca login clicando no icone da extensao Sonar IG primeiro.");
+    return;
+  }
+  document.getElementById("sonar-status").textContent = "Salvando...";
+  try {
+    const resp = await fetch(
+      `${API_URL}/api/influenciadoras/${sessao.org_id || "todas"}/decidir-por-username`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sessao.access_token}`,
+        },
+        body: JSON.stringify({
+          username: ultimoUserLido,
+          status: statusNovo,
+          motivo_descarte: motivo,
+        }),
+      }
+    );
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || "Falha ao salvar");
+    dadoAtual = data.influenciadora || dadoAtual;
+    document.getElementById("sonar-status").textContent = `${statusNovo} (salvo!)`;
+    document.getElementById("sonar-meta").textContent = data.google_sheets_atualizado
+      ? "Salvo no Sonar IG e atualizado na Planilha Google!"
+      : "Salvo no Sonar IG com sucesso!";
+
+    const autoPular = document.getElementById("sonar-auto-pular")?.checked;
+    if (autoPular && proximaSugerida && proximaSugerida.username) {
+      document.getElementById("sonar-meta").textContent += ` Abrindo @${proximaSugerida.username}...`;
+      setTimeout(() => {
+        window.location.href = `https://www.instagram.com/${proximaSugerida.username}/`;
+      }, 800);
+    }
+  } catch (err) {
+    document.getElementById("sonar-status").textContent = "Erro";
+    document.getElementById("sonar-meta").textContent = String(err.message || err);
+  }
+}
+
+setInterval(carregarPerfilAtual, 1200);
+carregarPerfilAtual();
