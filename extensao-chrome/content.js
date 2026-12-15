@@ -107,8 +107,9 @@ function garantirBarra() {
       try {
         await navigator.clipboard.writeText(convite);
       } catch {}
+      const alvoDm = ultimoUserLido;
+      window.open(`https://ig.me/m/${alvoDm}`, "_blank", "noopener");
       await enviarDecisao("convidada");
-      window.open(`https://ig.me/m/${ultimoUserLido}`, "_blank", "noopener");
     };
     document.getElementById("sonar-btn-proxima").onclick = () => {
       if (proximaSugerida && proximaSugerida.username) {
