@@ -1122,6 +1122,40 @@ document.getElementById("form-add-perfil").addEventListener("submit", async (e) 
   }
 });
 
+function verificarAvisoExtensao() {
+  const card = document.getElementById("card-aviso-extensao");
+  if (!card) return;
+  const ehMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const instalada = Boolean(document.documentElement.dataset.sonarExtensao);
+  const dispensou = localStorage.getItem("sonar_extensao_dispensada") === "1";
+  card.classList.toggle("hidden", ehMobile || instalada || dispensou);
+}
+
+function dispensarAvisoExtensao() {
+  localStorage.setItem("sonar_extensao_dispensada", "1");
+  document.getElementById("card-aviso-extensao")?.classList.add("hidden");
+}
+
+function abrirModalExtensao() {
+  document.getElementById("modal-extensao")?.classList.remove("hidden");
+}
+
+function fecharModalExtensao() {
+  document.getElementById("modal-extensao")?.classList.add("hidden");
+}
+
+function copiarTextoSimples(txt) {
+  navigator.clipboard.writeText(txt);
+  alert(`Copiado: ${txt} (abra uma nova aba e aperte Ctrl+V e Enter)`);
+}
+
+window.dispensarAvisoExtensao = dispensarAvisoExtensao;
+window.abrirModalExtensao = abrirModalExtensao;
+window.fecharModalExtensao = fecharModalExtensao;
+window.copiarTextoSimples = copiarTextoSimples;
+
+setTimeout(verificarAvisoExtensao, 1500);
+
 (async () => {
   const { data } = await sb.auth.getSession();
   if (data?.session) {

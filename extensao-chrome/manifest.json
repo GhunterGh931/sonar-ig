@@ -15,7 +15,7 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://www.instagram.com/*"],
+      "matches": ["https://www.instagram.com/*", "https://sonar-ig.vercel.app/*"],
       "css": ["content.css"],
       "js": ["content.js"],
       "run_at": "document_idle"

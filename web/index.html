@@ -75,6 +75,20 @@
         </div>
       </header>
 
+      <!-- Banner de Notificacao da Extensao (some sozinho quando instalada) -->
+      <section id="card-aviso-extensao" class="card live-card hidden">
+        <div class="topbar">
+          <div>
+            <h3>Extensao Sonar IG disponivel para Chrome e Edge</h3>
+            <p class="muted">Aprove, reprove, envie convites e pule para o proximo perfil direto dentro do Instagram.</p>
+          </div>
+          <div class="actions">
+            <a class="btn btn-sm" href="downloads/sonar-ig-extensao.zip" download="sonar-ig-extensao.zip" onclick="abrirModalExtensao()">Baixar e Instalar</a>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="dispensarAvisoExtensao()">Agora nao</button>
+          </div>
+        </div>
+      </section>
+
       <!-- Monitor ao vivo (aparece automaticamente quando ha tarefa rodando) -->
       <section id="card-live-exec" class="card live-card hidden">
         <div class="topbar">
@@ -470,6 +484,34 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- Modal Guia de Instalacao da Extensao -->
+  <div id="modal-extensao" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width: 520px;">
+      <div class="topbar">
+        <h2>Instalar Extensao Sonar IG (20 segundos)</h2>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="fecharModalExtensao()">Fechar</button>
+      </div>
+      <div class="form-stack">
+        <p class="muted">O download de <strong>sonar-ig-extensao.zip</strong> ja comecou. Siga os 4 passos rapidos:</p>
+        <ol class="muted" style="padding-left: 20px; display:flex; flex-direction:column; gap:8px;">
+          <li>Extraia (descompacte) a pasta <strong>sonar-ig-extensao.zip</strong> no seu computador.</li>
+          <li>Abra uma nova aba e cole o endereco de extensoes do seu navegador:
+            <div class="actions" style="margin-top:6px;">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="copiarTextoSimples('chrome://extensions')">Copiar chrome://extensions</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="copiarTextoSimples('edge://extensions')">Copiar edge://extensions</button>
+            </div>
+          </li>
+          <li>Ative a chavinha <strong>Modo do desenvolvedor</strong>, clique em <strong>Carregar sem compactacao</strong> e selecione a pasta extraida.</li>
+          <li>Clique no icone da extensao <strong>Sonar IG</strong> na barra do navegador e entre com seu e-mail e senha.</li>
+        </ol>
+        <div class="actions" style="justify-content: flex-end;">
+          <a class="btn btn-secondary" href="downloads/sonar-ig-extensao.zip" download="sonar-ig-extensao.zip">Baixar .zip novamente</a>
+          <button type="button" class="btn" onclick="fecharModalExtensao()">Entendi</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Modal de Exportacao Personalizada -->

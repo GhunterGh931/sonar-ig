@@ -1,5 +1,9 @@
 const API_URL = "https://sonar-ig-backend.onrender.com";
 
+if (window.location.hostname === "sonar-ig.vercel.app") {
+  document.documentElement.dataset.sonarExtensao = "1.0.0";
+}
+
 const ROTAS_IGNORADAS = new Set([
   "", "explore", "reels", "direct", "accounts", "stories", "p", "reel", "tv", "emails", "legal",
 ]);
@@ -74,6 +78,7 @@ function obterSessao() {
 }
 
 async function carregarPerfilAtual() {
+  if (window.location.hostname !== "www.instagram.com") return;
   const user = extrairUsernameDaUrl();
   const barraExistente = document.getElementById("sonar-ig-barra");
   if (!user) {
