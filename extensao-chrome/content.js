@@ -1,7 +1,20 @@
 const API_URL = "https://sonar-ig-backend.onrender.com";
 
 if (window.location.hostname === "sonar-ig.vercel.app") {
-  document.documentElement.dataset.sonarExtensao = "1.0.1";
+  document.documentElement.dataset.sonarExtensao = "1.0.2";
+  const _lerBridge = () => {
+    try {
+      const raw = localStorage.getItem("sonar_ext_bridge");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.access_token) {
+          chrome.storage.local.set({ sonar_sessao: parsed });
+        }
+      }
+    } catch {}
+  };
+  _lerBridge();
+  setInterval(_lerBridge, 2000);
   window.addEventListener("message", (event) => {
     if (event.origin !== "https://sonar-ig.vercel.app") return;
     if (event.data && event.data.tipo === "SONAR_IG_SYNC_SESSAO" && event.data.sessao) {
@@ -84,7 +97,7 @@ function obterSessao() {
 }
 
 async function carregarPerfilAtual() {
-  if (window.location.hostname !== "www.instagram.com") return;
+  if (!window.location.hostname.endsWith("instagram.com")) return;
   const user = extrairUsernameDaUrl();
   const barraExistente = document.getElementById("sonar-ig-barra");
   if (!user) {

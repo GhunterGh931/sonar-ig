@@ -5,7 +5,8 @@
   "description": "Exibe botoes flutuantes de Aprovar, Reprovar e Convite + DM direto nos perfis do Instagram, sincronizados com o Sonar IG.",
   "permissions": ["storage"],
   "host_permissions": [
-    "https://www.instagram.com/*",
+    "*://*.instagram.com/*",
+    "https://sonar-ig.vercel.app/*",
     "https://sonar-ig-backend.onrender.com/*",
     "https://sonyhwngwnsndzxtnifq.supabase.co/*"
   ],
@@ -15,7 +16,7 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://www.instagram.com/*", "https://sonar-ig.vercel.app/*"],
+      "matches": ["*://*.instagram.com/*", "https://sonar-ig.vercel.app/*"],
       "css": ["content.css"],
       "js": ["content.js"],
       "run_at": "document_idle"
