@@ -186,6 +186,7 @@
                 <option value="ativos">Ativos</option>
                 <option value="pausados">Pausados</option>
               </select>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="exportarPerfisCSV()">Exportar CSV (Excel)</button>
             </div>
           </div>
 
@@ -279,12 +280,14 @@
               <input id="busca-influs" type="text" placeholder="Buscar @ ou nome..." />
               <select id="filtro-influs">
                 <option value="todos">Todos os status</option>
-                <option value="sugerida">Sugeridas (para aprovar)</option>
+                <option value="sugerida" selected>Sugeridas (para aprovar)</option>
                 <option value="aprovada">Aprovadas</option>
                 <option value="convidada">Ja convidadas</option>
                 <option value="visitou">Referencia / Visitou</option>
                 <option value="descartada">Descartadas</option>
               </select>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="exportarInfluenciadorasCSV()">Exportar CSV (Excel)</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="exportarRelatorioResumo()">Exportar Relatorio</button>
             </div>
           </div>
 

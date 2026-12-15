@@ -197,11 +197,10 @@ function renderizarPerfis() {
     .join("");
 }
 
-function renderizarInfluenciadoras() {
+function obterInfluenciadorasFiltradas() {
   const busca = (document.getElementById("busca-influs")?.value || "").trim().toLowerCase();
   const filtro = document.getElementById("filtro-influs")?.value || "todos";
-
-  const filtradas = cacheInflus.filter((i) => {
+  return cacheInflus.filter((i) => {
     if (filtro !== "todos" && i.status !== filtro) return false;
     if (busca) {
       const alvo = `${i.username || ""} ${i.nome || ""}`.toLowerCase();
@@ -209,6 +208,10 @@ function renderizarInfluenciadoras() {
     }
     return true;
   });
+}
+
+function renderizarInfluenciadoras() {
+  const filtradas = obterInfluenciadorasFiltradas();
 
   document.getElementById("contador-influs").textContent = String(filtradas.length);
   document.getElementById("kpi-influ-total").textContent = String(cacheInflus.length);
@@ -229,7 +232,8 @@ function renderizarInfluenciadoras() {
         <td>
           <strong>@${i.username}</strong>
           ${i.nome ? `<div class="muted">${i.nome}</div>` : ""}
-          ${i.justificativa_ia ? `<div class="muted" style="max-width:320px;">${String(i.justificativa_ia).slice(0, 120)}</div>` : ""}
+          ${i.justificativa_ia ? `<div class="muted" style="max-width:320px;">${String(i.justificativa_ia).slice(0, 140)}</div>` : ""}
+          ${i.motivo_descarte ? `<div class="muted" style="color: var(--danger);">Motivo: ${i.motivo_descarte}</div>` : ""}
         </td>
         <td>${i.seguidores ? Number(i.seguidores).toLocaleString("pt-BR") : "-"}</td>
         <td>${i.nota_ia ?? "-"}</td>
@@ -238,8 +242,8 @@ function renderizarInfluenciadoras() {
           <div class="actions">
             <a class="btn btn-secondary btn-sm" href="https://instagram.com/${i.username}" target="_blank" rel="noopener">IG</a>
             <button class="btn btn-ok btn-sm" onclick="decidirInfluenciadora(${i.id}, 'aprovada')">Aprovar</button>
-            <button class="btn btn-danger btn-sm" onclick="decidirInfluenciadora(${i.id}, 'descartada')">Descartar</button>
-            ${i.convite_sugerido ? `<button class="btn btn-secondary btn-sm" onclick="copiarConvite(${i.id})">Convite</button>` : ""}
+            <button class="btn btn-sm" onclick="copiarEMarcarConvidada(${i.id})">${i.convite_sugerido ? "Convite + Convidar" : "Marcar Convidada"}</button>
+            <button class="btn btn-danger btn-sm" onclick="decidirInfluenciadora(${i.id}, 'descartada')">Reprovar</button>
           </div>
         </td>
       </tr>`
@@ -277,16 +281,157 @@ async function decidirInfluenciadora(itemId, novoStatus) {
   }
 }
 
-function copiarConvite(itemId) {
+async function copiarEMarcarConvidada(itemId) {
   const item = cacheInflus.find((x) => x.id === itemId);
-  if (!item?.convite_sugerido) return;
-  navigator.clipboard.writeText(item.convite_sugerido);
-  alert(`Convite de @${item.username} copiado!`);
+  if (!item || !orgAtual) return;
+  if (item.convite_sugerido) {
+    try {
+      await navigator.clipboard.writeText(item.convite_sugerido);
+    } catch {}
+  }
+  await decidirInfluenciadora(itemId, "convidada");
+  alert(
+    item.convite_sugerido
+      ? `Convite de @${item.username} copiado e status atualizado para CONVIDADA!`
+      : `@${item.username} marcada como CONVIDADA!`
+  );
+}
+
+function _baixarArquivo(nomeArquivo, conteudo, mime) {
+  const blob = new Blob([conteudo], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = nomeArquivo;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function _csvCelula(val) {
+  const s = String(val ?? "").replace(/\r?\n/g, " ").replace(/"/g, '""');
+  return `"${s}"`;
+}
+
+function exportarInfluenciadorasCSV() {
+  const lista = obterInfluenciadorasFiltradas();
+  if (!lista.length) {
+    alert("Nenhuma influenciadora no filtro atual para exportar.");
+    return;
+  }
+  const cabecalho = [
+    "Perfil",
+    "Link Instagram",
+    "Nome",
+    "Seguidores",
+    "Mediana Views",
+    "Nota IA",
+    "Status",
+    "Motivo Reprovacao",
+    "Justificativa IA",
+    "Convite Pronto",
+  ];
+  const linhas = [cabecalho.map(_csvCelula).join(";")];
+  for (const i of lista) {
+    linhas.push(
+      [
+        `@${i.username}`,
+        `https://instagram.com/${i.username}`,
+        i.nome || "",
+        i.seguidores ?? "",
+        i.mediana_views ?? "",
+        i.nota_ia ?? "",
+        i.status || "",
+        i.motivo_descarte || "",
+        i.justificativa_ia || "",
+        i.convite_sugerido || "",
+      ]
+        .map(_csvCelula)
+        .join(";")
+    );
+  }
+  const dataStr = new Date().toISOString().slice(0, 10);
+  const filtro = document.getElementById("filtro-influs")?.value || "todos";
+  _baixarArquivo(
+    `sonar-ig-influenciadoras-${filtro}-${dataStr}.csv`,
+    "\uFEFF" + linhas.join("\r\n"),
+    "text/csv;charset=utf-8;"
+  );
+}
+
+function exportarPerfisCSV() {
+  if (!cachePerfis.length) {
+    alert("Nenhum perfil para exportar.");
+    return;
+  }
+  const cabecalho = ["Perfil", "Link Instagram", "Marca", "Tipo", "Monitorar"];
+  const linhas = [cabecalho.map(_csvCelula).join(";")];
+  for (const p of cachePerfis) {
+    linhas.push(
+      [
+        `@${p.username}`,
+        `https://instagram.com/${p.username}`,
+        p.nome_marca || "",
+        p.tipo || "",
+        p.monitorar ? "SIM" : "NAO",
+      ]
+        .map(_csvCelula)
+        .join(";")
+    );
+  }
+  const dataStr = new Date().toISOString().slice(0, 10);
+  _baixarArquivo(
+    `sonar-ig-perfis-rastreador-${dataStr}.csv`,
+    "\uFEFF" + linhas.join("\r\n"),
+    "text/csv;charset=utf-8;"
+  );
+}
+
+function exportarRelatorioResumo() {
+  const dataStr = new Date().toLocaleString("pt-BR");
+  const cont = { sugerida: 0, aprovada: 0, convidada: 0, visitou: 0, descartada: 0 };
+  for (const i of cacheInflus) {
+    if (cont[i.status] !== undefined) cont[i.status] += 1;
+  }
+  const top = [...cacheInflus]
+    .filter((i) => i.nota_ia != null)
+    .sort((a, b) => (b.nota_ia || 0) - (a.nota_ia || 0))
+    .slice(0, 15);
+
+  const linhas = [
+    `# Relatorio Sonar IG (${dataStr})`,
+    `Agencia/Visao: ${orgAtual?.nome || "Todas"}`,
+    "",
+    "## Resumo Geral",
+    `- Perfis no Rastreador IG: ${cachePerfis.length} (${cachePerfis.filter((p) => p.monitorar).length} ativos)`,
+    `- Total na base de Influenciadoras: ${cacheInflus.length}`,
+    `  - Sugeridas (aguardando avaliacao): ${cont.sugerida}`,
+    `  - Aprovadas: ${cont.aprovada}`,
+    `  - Convidadas: ${cont.convidada}`,
+    `  - Referencia / Visitou: ${cont.visitou}`,
+    `  - Reprovadas / Descartadas: ${cont.descartada}`,
+    "",
+    "## Top 15 Influenciadoras por Nota IA",
+    ...top.map(
+      (i) =>
+        `- @${i.username} | Nota: ${i.nota_ia} | Seguidores: ${i.seguidores ?? "-"} | Status: ${i.status}`
+    ),
+  ];
+  const arqData = new Date().toISOString().slice(0, 10);
+  _baixarArquivo(
+    `sonar-ig-relatorio-${arqData}.md`,
+    linhas.join("\n"),
+    "text/markdown;charset=utf-8;"
+  );
 }
 
 window.alternarPerfil = alternarPerfil;
 window.decidirInfluenciadora = decidirInfluenciadora;
-window.copiarConvite = copiarConvite;
+window.copiarEMarcarConvidada = copiarEMarcarConvidada;
+window.exportarInfluenciadorasCSV = exportarInfluenciadorasCSV;
+window.exportarPerfisCSV = exportarPerfisCSV;
+window.exportarRelatorioResumo = exportarRelatorioResumo;
 
 async function carregarDadosOrganizacao() {
   if (!orgAtual) return;
