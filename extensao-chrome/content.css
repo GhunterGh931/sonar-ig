@@ -21,6 +21,37 @@
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+  cursor: grab;
+  user-select: none;
+}
+
+#sonar-ig-barra .sonar-top:active {
+  cursor: grabbing;
+}
+
+#sonar-ig-barra.minimizada {
+  width: auto;
+  padding: 8px 12px;
+  border-radius: 999px;
+}
+
+#sonar-ig-barra.minimizada .sonar-body {
+  display: none;
+}
+
+#sonar-ig-barra .sonar-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#sonar-ig-barra .s-min {
+  background: #1e293b;
+  border: 1px solid #334155;
+  color: #e2e8f0;
+  padding: 2px 8px;
+  font-size: 12px;
+  line-height: 1.2;
 }
 
 #sonar-ig-barra .sonar-title {

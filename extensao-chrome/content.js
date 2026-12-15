@@ -74,23 +74,89 @@ function garantirBarra() {
     barra = document.createElement("div");
     barra.id = "sonar-ig-barra";
     barra.innerHTML = `
-      <div class="sonar-top">
+      <div class="sonar-top" id="sonar-drag-handle" title="Arraste para mover de lugar">
         <span class="sonar-title" id="sonar-user">Sonar IG</span>
-        <span class="sonar-badge" id="sonar-status">...</span>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="sonar-badge" id="sonar-status">...</span>
+          <button class="s-min" id="sonar-btn-min" type="button" title="Minimizar / Expandir">-</button>
+        </div>
       </div>
-      <div class="sonar-sub" id="sonar-meta">Carregando dados...</div>
-      <div class="sonar-actions">
-        <button class="s-ok" id="sonar-btn-aprovar">Aprovar</button>
-        <button class="s-dm" id="sonar-btn-convite">Convite + DM</button>
-        <button class="s-no" id="sonar-btn-reprovar">Reprovar</button>
-        <button class="s-sec" id="sonar-btn-proxima">Proxima</button>
+      <div class="sonar-body">
+        <div class="sonar-sub" id="sonar-meta">Carregando dados...</div>
+        <div class="sonar-actions">
+          <button class="s-ok" id="sonar-btn-aprovar">Aprovar</button>
+          <button class="s-dm" id="sonar-btn-convite">Convite + DM</button>
+          <button class="s-no" id="sonar-btn-reprovar">Reprovar</button>
+          <button class="s-sec" id="sonar-btn-proxima">Proxima</button>
+        </div>
+        <label class="sonar-sub" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="sonar-auto-pular" checked />
+          Pular automaticamente para a proxima apos decidir
+        </label>
       </div>
-      <label class="sonar-sub" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-        <input type="checkbox" id="sonar-auto-pular" checked />
-        Pular automaticamente para a proxima apos decidir
-      </label>
     `;
     document.body.appendChild(barra);
+
+    // Restaura posicao e estado minimizado salvos
+    try {
+      const pos = JSON.parse(localStorage.getItem("sonar_ig_barra_pos") || "null");
+      if (pos && typeof pos.left === "number" && typeof pos.top === "number") {
+        barra.style.left = `${Math.max(8, Math.min(window.innerWidth - 120, pos.left))}px`;
+        barra.style.top = `${Math.max(8, Math.min(window.innerHeight - 60, pos.top))}px`;
+        barra.style.right = "auto";
+        barra.style.bottom = "auto";
+      }
+      if (localStorage.getItem("sonar_ig_barra_min") === "1") {
+        barra.classList.add("minimizada");
+        document.getElementById("sonar-btn-min").textContent = "+";
+      }
+    } catch {}
+
+    // Botao minimizar / expandir
+    document.getElementById("sonar-btn-min").onclick = (e) => {
+      e.stopPropagation();
+      const min = barra.classList.toggle("minimizada");
+      document.getElementById("sonar-btn-min").textContent = min ? "+" : "-";
+      try {
+        localStorage.setItem("sonar_ig_barra_min", min ? "1" : "0");
+      } catch {}
+    };
+
+    // Arrastar e mover a barra para qualquer canto da tela
+    const handle = document.getElementById("sonar-drag-handle");
+    let arrastando = false;
+    let offX = 0;
+    let offY = 0;
+
+    handle.addEventListener("mousedown", (e) => {
+      if (e.target && e.target.tagName === "BUTTON") return;
+      arrastando = true;
+      const rect = barra.getBoundingClientRect();
+      offX = e.clientX - rect.left;
+      offY = e.clientY - rect.top;
+      barra.style.right = "auto";
+      barra.style.bottom = "auto";
+      barra.style.left = `${rect.left}px`;
+      barra.style.top = `${rect.top}px`;
+      e.preventDefault();
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (!arrastando) return;
+      const left = Math.max(8, Math.min(window.innerWidth - barra.offsetWidth - 8, e.clientX - offX));
+      const top = Math.max(8, Math.min(window.innerHeight - barra.offsetHeight - 8, e.clientY - offY));
+      barra.style.left = `${left}px`;
+      barra.style.top = `${top}px`;
+    });
+
+    window.addEventListener("mouseup", () => {
+      if (!arrastando) return;
+      arrastando = false;
+      try {
+        const rect = barra.getBoundingClientRect();
+        localStorage.setItem("sonar_ig_barra_pos", JSON.stringify({ left: rect.left, top: rect.top }));
+      } catch {}
+    });
 
     document.getElementById("sonar-btn-aprovar").onclick = () => enviarDecisao("aprovada");
     document.getElementById("sonar-btn-reprovar").onclick = () => {
@@ -147,7 +213,7 @@ async function carregarPerfilAtual() {
   if (user === ultimoUserLido) return;
   ultimoUserLido = user;
 
-  document.getElementById("sonar-user").textContent = `@${user} · v1.2`;
+  document.getElementById("sonar-user").textContent = `@${user} · v1.3`;
   document.getElementById("sonar-status").textContent = "Carregando...";
   document.getElementById("sonar-meta").textContent = "Consultando Sonar IG...";
 
