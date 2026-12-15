@@ -349,6 +349,19 @@
           </div>
         </div>
 
+        <div class="card">
+          <h3>Meus Modelos de Mensagem Salvos</h3>
+          <p class="muted">Salve suas proprias mensagens prontas. Use <code>{nome}</code> para trocar automaticamente pelo primeiro nome de cada influenciadora e <code>{marca}</code> para o nome da marca.</p>
+          <form id="form-salvar-modelo" class="form-stack">
+            <div class="inline-form">
+              <input id="modelo-titulo" type="text" placeholder="Nome do modelo (ex.: Convite Natal)" required style="flex:1; min-width:200px;" />
+              <button type="submit" class="btn">Salvar modelo</button>
+            </div>
+            <textarea id="modelo-corpo" rows="3" placeholder="Ex.: Oi, {nome}! Tudo bao? Adoramos seu perfil e queremos te convidar para conhecer o {marca}..." required></textarea>
+          </form>
+          <div id="lista-modelos-salvos" class="form-stack"></div>
+        </div>
+
         <div class="card" id="card-disparo-atual">
           <div class="topbar">
             <div>

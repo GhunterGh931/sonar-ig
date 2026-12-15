@@ -564,7 +564,102 @@ function _sortear(lista) {
   return lista[Math.floor(Math.random() * lista.length)];
 }
 
+const CHAVE_MODELOS_STORAGE = "sonar_ig_modelos_convite_v1";
+
+function carregarModelosSalvos() {
+  try {
+    const raw = localStorage.getItem(CHAVE_MODELOS_STORAGE);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function salvarModelosStorage(lista) {
+  try {
+    localStorage.setItem(CHAVE_MODELOS_STORAGE, JSON.stringify(lista));
+  } catch {}
+}
+
+function aplicarPlaceholdersModelo(texto, item) {
+  const nome = _primeiroNome(item);
+  const marca = (document.getElementById("convite-marca-nome")?.value || "Cheirin Bao").trim();
+  const oferta = (
+    document.getElementById("convite-oferta")?.value ||
+    "uma experiencia especial com voucher em uma de nossas lojas"
+  ).trim();
+  return String(texto || "")
+    .replace(/\{nome\}/gi, nome)
+    .replace(/\{marca\}/gi, marca)
+    .replace(/\{oferta\}/gi, oferta);
+}
+
+function renderizarModelosSalvos() {
+  const box = document.getElementById("lista-modelos-salvos");
+  if (!box) return;
+  const modelos = carregarModelosSalvos();
+  if (!modelos.length) {
+    box.innerHTML = '<p class="muted">Nenhum modelo salvo ainda. Enquanto estiver vazio, o sistema usa as variacoes automaticas padrao.</p>';
+    return;
+  }
+  box.innerHTML = modelos
+    .map(
+      (m, idx) => `
+      <div class="card" style="padding:12px; background: var(--surface-2);">
+        <div class="topbar">
+          <strong>${m.titulo}</strong>
+          <div class="actions">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="usarModeloSalvo(${idx})">Usar agora</button>
+            <button type="button" class="btn btn-danger btn-sm" onclick="excluirModeloSalvo(${idx})">Excluir</button>
+          </div>
+        </div>
+        <p class="muted" style="white-space: pre-wrap;">${m.texto}</p>
+      </div>`
+    )
+    .join("");
+}
+
+function usarModeloSalvo(idx) {
+  const modelos = carregarModelosSalvos();
+  const m = modelos[idx];
+  const fila = _obterFilaAprovadas();
+  if (!m) return;
+  const atual = fila[indiceFilaConvite] || { username: "perfil", nome: "" };
+  document.getElementById("convite-texto").value = aplicarPlaceholdersModelo(m.texto, atual);
+}
+
+function excluirModeloSalvo(idx) {
+  const modelos = carregarModelosSalvos();
+  modelos.splice(idx, 1);
+  salvarModelosStorage(modelos);
+  renderizarModelosSalvos();
+}
+
+window.usarModeloSalvo = usarModeloSalvo;
+window.excluirModeloSalvo = excluirModeloSalvo;
+
+document.getElementById("form-salvar-modelo").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const titulo = document.getElementById("modelo-titulo").value.trim();
+  const texto = document.getElementById("modelo-corpo").value.trim();
+  if (!titulo || !texto) return;
+  const modelos = carregarModelosSalvos();
+  modelos.unshift({ titulo, texto });
+  salvarModelosStorage(modelos);
+  document.getElementById("modelo-titulo").value = "";
+  document.getElementById("modelo-corpo").value = "";
+  renderizarModelosSalvos();
+  atualizarCardConvite(true);
+});
+
 function gerarMensagemVariada(item) {
+  const modelos = carregarModelosSalvos();
+  if (modelos.length) {
+    const escolhido = _sortear(modelos);
+    return aplicarPlaceholdersModelo(escolhido.texto, item);
+  }
+
   const nome = _primeiroNome(item);
   const marca = (document.getElementById("convite-marca-nome")?.value || "Cheirin Bao").trim();
   const oferta = (
@@ -598,6 +693,7 @@ function _contarConvidadasHoje() {
 function atualizarCardConvite(forcarNovaVariacao) {
   const elTitulo = document.getElementById("convite-perfil-titulo");
   if (!elTitulo) return;
+  renderizarModelosSalvos();
 
   const meta = 50;
   const hoje = _contarConvidadasHoje();
