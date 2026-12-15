@@ -357,8 +357,10 @@
         <div class="card">
           <h3>Configuracao da Proposta (usada nas variacoes)</h3>
           <div class="inline-form">
-            <input id="convite-marca-nome" type="text" value="Cheirin Bao" placeholder="Nome da marca" style="flex:1; min-width:180px;" />
-            <input id="convite-oferta" type="text" value="uma experiencia especial com voucher em uma de nossas lojas" placeholder="Proposta / beneficio da parceria" style="flex:2; min-width:260px;" />
+            <input id="convite-marca-nome" type="text" value="Cheirin Bão" placeholder="Nome da marca" style="flex:1; min-width:150px;" />
+            <input id="convite-oferta" type="text" value="nossa campanha de Natal, que vai dar um BYD 0KM de presente! 🎄🚗" placeholder="Campanha / destaque" style="flex:2; min-width:240px;" />
+            <input id="convite-voucher" type="text" value="R$ 150" placeholder="Voucher" style="width:110px;" />
+            <input id="convite-whatsapp" type="text" value="(35) 99885-5589" placeholder="WhatsApp" style="width:160px;" />
             <button type="button" class="btn btn-secondary" onclick="atualizarCardConvite(true)">Aplicar nas variacoes</button>
           </div>
         </div>
@@ -388,7 +390,7 @@
             </div>
           </div>
 
-          <textarea id="convite-texto" rows="5" placeholder="A mensagem variada aparece aqui..."></textarea>
+          <textarea id="convite-texto" rows="11" placeholder="A mensagem variada aparece aqui..."></textarea>
 
           <div class="actions">
             <button type="button" class="btn" id="btn-enviar-convite-assistido" onclick="enviarConviteAssistido()">

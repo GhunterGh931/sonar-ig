@@ -510,35 +510,37 @@ document.getElementById("exp-nota-min").addEventListener("input", atualizarLista
 document.getElementById("exp-busca-perfil").addEventListener("input", atualizarListaExportacao);
 
 const SAUDACOES_CONVITE = [
-  "Oi, {nome}! Tudo bao por ai?",
-  "Ola, {nome}! Tudo bem com voce?",
-  "Oii {nome}, tudo certo?",
-  "Oi {nome}! Como voce esta?",
-  "Ola {nome}, tudo joia por ai?",
-  "Oi, {nome}! Passando aqui rapidinho.",
+  "Oi, {nome}! Tudo bão? ☕🤎",
+  "Olá, {nome}! Tudo bão por aí? ☕🤎",
+  "Oii {nome}! Tudo bem? ☕🤎",
+  "Oi {nome}, tudo certinho? ☕🤎",
+  "Olá {nome}! Tudo joia? ☕🤎",
 ];
 
-const ELOGIOS_CONVITE = [
-  "Acompanhamos seus conteudos por aqui e curtimos muito a sua energia!",
-  "Adoramos o jeito leve e autentico dos seus videos no Instagram!",
-  "Seu perfil chamou muito a nossa atencao pelo conteudo real do dia a dia!",
-  "Vimos seus Reels por aqui e achamos que tem tudo a ver com a nossa marca!",
-  "Gostamos demais da sua comunicacao e da conexao com o seu publico!",
+const APRESENTACOES_CONVITE = [
+  "Somos da equipe {marca}! Gostamos muito do seu perfil e adoraríamos propor uma parceria com você!",
+  "Aqui é da equipe {marca}! Acompanhamos seu perfil por aqui e adoraríamos propor uma parceria com você!",
+  "Somos do time {marca}! Curtimos demais o seu conteúdo e gostaríamos muito de propor uma parceria com você!",
+  "Somos da equipe {marca}! Seu perfil chamou muito a nossa atenção e adoraríamos propor uma parceria com você!",
 ];
 
-const PROPOSTAS_CONVITE = [
-  "Somos da equipe {marca} e queriamos te convidar para {oferta}.",
-  "Aqui e da equipe {marca}! Estamos selecionando alguns perfis especiais para {oferta}.",
-  "Falo em nome do time {marca}: adorariamos ter voce com a gente em {oferta}.",
-  "Somos do {marca} e pensamos no seu perfil para participar de {oferta}.",
+const CONVITES_MEIO = [
+  "Queremos te convidar para visitar uma de nossas unidades e produzir um vídeo mostrando sua experiência, o ambiente e os sabores que experimentar, além de apresentar {oferta}",
+  "Adoraríamos te receber em uma de nossas unidades para gravar um vídeo mostrando a sua visita, o clima da loja e o que experimentar por lá, além de apresentar {oferta}",
+  "Queremos te convidar para conhecer uma de nossas lojas e produzir um conteúdo mostrando sua experiência, o ambiente e nossos sabores, além de contar sobre {oferta}",
+];
+
+const BENEFICIOS_CONVITE = [
+  "Oferecemos um voucher de {voucher} para consumir durante a visita, em troca da produção e publicação do vídeo em collab com nosso perfil.",
+  "Disponibilizamos um voucher de {voucher} para você aproveitar na visita, em troca da produção e publicação do vídeo em collab com o nosso perfil.",
+  "Para a visita, oferecemos um voucher de {voucher} para consumo na loja, em troca da criação e publicação do vídeo em collab com nosso perfil.",
 ];
 
 const FECHAMENTOS_CONVITE = [
-  "Topa saber mais detalhes?",
-  "Posso te contar como funciona?",
-  "Faz sentido conversarmos sobre essa parceria?",
-  "Se curtir a ideia, me responde aqui que te passo tudo certinho!",
-  "Me avisa se fizer sentido para voce que ja te mando os detalhes!",
+  "Se tiver interesse, entre em contato com a gente pelo WhatsApp: {whatsapp}",
+  "Se curtiu a ideia, chama a gente no WhatsApp para combinarmos certinho: {whatsapp}",
+  "Caso tenha interesse, fala com a nossa equipe pelo WhatsApp: {whatsapp}",
+  "Se fizer sentido para você, manda uma mensagem pra gente no WhatsApp: {whatsapp}",
 ];
 
 let indiceFilaConvite = 0;
@@ -580,15 +582,19 @@ function salvarModelosStorage(lista) {
 
 function aplicarPlaceholdersModelo(texto, item) {
   const nome = _primeiroNome(item);
-  const marca = (document.getElementById("convite-marca-nome")?.value || "Cheirin Bao").trim();
+  const marca = (document.getElementById("convite-marca-nome")?.value || "Cheirin Bão").trim();
   const oferta = (
     document.getElementById("convite-oferta")?.value ||
-    "uma experiencia especial com voucher em uma de nossas lojas"
+    "nossa campanha de Natal, que vai dar um BYD 0KM de presente! 🎄🚗"
   ).trim();
+  const voucher = (document.getElementById("convite-voucher")?.value || "R$ 150").trim();
+  const whatsapp = (document.getElementById("convite-whatsapp")?.value || "(35) 99885-5589").trim();
   return String(texto || "")
     .replace(/\{nome\}/gi, nome)
     .replace(/\{marca\}/gi, marca)
-    .replace(/\{oferta\}/gi, oferta);
+    .replace(/\{oferta\}/gi, oferta)
+    .replace(/\{voucher\}/gi, voucher)
+    .replace(/\{whatsapp\}/gi, whatsapp);
 }
 
 function renderizarModelosSalvos() {
@@ -656,21 +662,13 @@ function gerarMensagemVariada(item) {
     return aplicarPlaceholdersModelo(escolhido.texto, item);
   }
 
-  const nome = _primeiroNome(item);
-  const marca = (document.getElementById("convite-marca-nome")?.value || "Cheirin Bao").trim();
-  const oferta = (
-    document.getElementById("convite-oferta")?.value ||
-    "uma experiencia especial com voucher em uma de nossas lojas"
-  ).trim();
+  const p1 = aplicarPlaceholdersModelo(_sortear(SAUDACOES_CONVITE), item);
+  const p2 = aplicarPlaceholdersModelo(_sortear(APRESENTACOES_CONVITE), item);
+  const p3 = aplicarPlaceholdersModelo(_sortear(CONVITES_MEIO), item);
+  const p4 = aplicarPlaceholdersModelo(_sortear(BENEFICIOS_CONVITE), item);
+  const p5 = aplicarPlaceholdersModelo(_sortear(FECHAMENTOS_CONVITE), item);
 
-  const saudacao = _sortear(SAUDACOES_CONVITE).replace("{nome}", nome);
-  const elogio = _sortear(ELOGIOS_CONVITE);
-  const proposta = _sortear(PROPOSTAS_CONVITE)
-    .replace("{marca}", marca)
-    .replace("{oferta}", oferta);
-  const fechamento = _sortear(FECHAMENTOS_CONVITE);
-
-  return `${saudacao}\n\n${elogio} ${proposta}\n\n${fechamento}`;
+  return [p1, p2, p3, p4, p5].join("\n\n");
 }
 
 function _obterFilaAprovadas() {
