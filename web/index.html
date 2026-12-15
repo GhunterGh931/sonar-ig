@@ -186,7 +186,7 @@
                 <option value="ativos">Ativos</option>
                 <option value="pausados">Pausados</option>
               </select>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="exportarPerfisCSV()">Exportar CSV (Excel)</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="abrirModalExportacao('perfis')">Exportar Relatorio...</button>
             </div>
           </div>
 
@@ -286,8 +286,7 @@
                 <option value="visitou">Referencia / Visitou</option>
                 <option value="descartada">Descartadas</option>
               </select>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="exportarInfluenciadorasCSV()">Exportar CSV (Excel)</button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="exportarRelatorioResumo()">Exportar Relatorio</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="abrirModalExportacao('influenciadoras')">Exportar Relatorio...</button>
             </div>
           </div>
 
@@ -394,6 +393,58 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- Modal de Exportacao Personalizada -->
+  <div id="modal-exportar" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="topbar">
+        <h2 id="exp-titulo">Exportar Relatorio</h2>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="fecharModalExportacao()">Fechar</button>
+      </div>
+
+      <div class="form-stack">
+        <label class="field">
+          <span>Formato do arquivo</span>
+          <select id="exp-formato">
+            <option value="csv">Planilha CSV (Excel / Google Sheets)</option>
+            <option value="md">Relatorio Executivo (Markdown / Texto)</option>
+          </select>
+        </label>
+
+        <div class="field">
+          <span>Quais grupos / status incluir</span>
+          <div id="exp-grupos" class="actions"></div>
+        </div>
+
+        <label class="field" id="exp-wrap-nota">
+          <span>Nota IA minima (0 a 100)</span>
+          <input id="exp-nota-min" type="number" min="0" max="100" value="0" />
+        </label>
+
+        <div class="field">
+          <span>Quais dados / colunas incluir</span>
+          <div id="exp-colunas" class="actions"></div>
+        </div>
+
+        <div class="field">
+          <div class="topbar">
+            <span>Perfis incluidos (<strong id="exp-contagem">0</strong>)</span>
+            <div class="actions">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="alternarTodosPerfisExport(true)">Marcar todos</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="alternarTodosPerfisExport(false)">Desmarcar todos</button>
+            </div>
+          </div>
+          <input id="exp-busca-perfil" type="text" placeholder="Filtrar perfis na lista abaixo..." />
+          <div id="exp-lista-perfis" class="export-list"></div>
+        </div>
+
+        <div class="actions" style="justify-content: flex-end;">
+          <button type="button" class="btn btn-secondary" onclick="fecharModalExportacao()">Cancelar</button>
+          <button type="button" class="btn" onclick="confirmarExportacao()">Baixar Relatorio</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script src="config.js"></script>

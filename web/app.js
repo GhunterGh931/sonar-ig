@@ -316,124 +316,211 @@ function _csvCelula(val) {
   return `"${s}"`;
 }
 
-function exportarInfluenciadorasCSV() {
-  const lista = obterInfluenciadorasFiltradas();
-  if (!lista.length) {
-    alert("Nenhuma influenciadora no filtro atual para exportar.");
+const COLUNAS_EXPORT_INFLU = [
+  { id: "username", rotulo: "@Perfil", padrao: true, fn: (i) => `@${i.username}` },
+  { id: "link", rotulo: "Link Instagram", padrao: true, fn: (i) => `https://instagram.com/${i.username}` },
+  { id: "nome", rotulo: "Nome", padrao: true, fn: (i) => i.nome || "" },
+  { id: "seguidores", rotulo: "Seguidores", padrao: true, fn: (i) => i.seguidores ?? "" },
+  { id: "mediana_views", rotulo: "Mediana Views", padrao: true, fn: (i) => i.mediana_views ?? "" },
+  { id: "nota_ia", rotulo: "Nota IA", padrao: true, fn: (i) => i.nota_ia ?? "" },
+  { id: "status", rotulo: "Status", padrao: true, fn: (i) => i.status || "" },
+  { id: "motivo", rotulo: "Motivo Reprovacao", padrao: false, fn: (i) => i.motivo_descarte || "" },
+  { id: "justificativa", rotulo: "Justificativa IA", padrao: true, fn: (i) => i.justificativa_ia || "" },
+  { id: "convite", rotulo: "Convite Pronto", padrao: false, fn: (i) => i.convite_sugerido || "" },
+];
+
+const COLUNAS_EXPORT_PERFIS = [
+  { id: "username", rotulo: "@Perfil", padrao: true, fn: (p) => `@${p.username}` },
+  { id: "link", rotulo: "Link Instagram", padrao: true, fn: (p) => `https://instagram.com/${p.username}` },
+  { id: "nome_marca", rotulo: "Marca", padrao: true, fn: (p) => p.nome_marca || "" },
+  { id: "tipo", rotulo: "Tipo", padrao: true, fn: (p) => p.tipo || "" },
+  { id: "monitorar", rotulo: "Monitorar", padrao: true, fn: (p) => (p.monitorar ? "SIM" : "NAO") },
+];
+
+let exportTipoAtual = "influenciadoras";
+let exportDesmarcados = new Set();
+
+function abrirModalExportacao(tipo) {
+  exportTipoAtual = tipo;
+  exportDesmarcados = new Set();
+  document.getElementById("exp-busca-perfil").value = "";
+  document.getElementById("exp-nota-min").value = "0";
+
+  const ehInflu = tipo === "influenciadoras";
+  document.getElementById("exp-titulo").textContent = ehInflu
+    ? "Exportar Relatorio: Influenciadoras"
+    : "Exportar Relatorio: Rastreador IG";
+  document.getElementById("exp-wrap-nota").classList.toggle("hidden", !ehInflu);
+
+  const gruposEl = document.getElementById("exp-grupos");
+  if (ehInflu) {
+    const grupos = [
+      ["sugerida", "Sugeridas", true],
+      ["aprovada", "Aprovadas", true],
+      ["convidada", "Convidadas", true],
+      ["visitou", "Visitou / Referencia", false],
+      ["descartada", "Reprovadas", false],
+    ];
+    gruposEl.innerHTML = grupos
+      .map(
+        ([val, lbl, chk]) =>
+          `<label class="check-label"><input type="checkbox" class="exp-grupo-chk" value="${val}" ${chk ? "checked" : ""} onchange="atualizarListaExportacao()" /> ${lbl}</label>`
+      )
+      .join("");
+  } else {
+    const grupos = [
+      ["ativos", "Ativos", true],
+      ["pausados", "Pausados", false],
+    ];
+    gruposEl.innerHTML = grupos
+      .map(
+        ([val, lbl, chk]) =>
+          `<label class="check-label"><input type="checkbox" class="exp-grupo-chk" value="${val}" ${chk ? "checked" : ""} onchange="atualizarListaExportacao()" /> ${lbl}</label>`
+      )
+      .join("");
+  }
+
+  const cols = ehInflu ? COLUNAS_EXPORT_INFLU : COLUNAS_EXPORT_PERFIS;
+  document.getElementById("exp-colunas").innerHTML = cols
+    .map(
+      (c) =>
+        `<label class="check-label"><input type="checkbox" class="exp-col-chk" value="${c.id}" ${c.padrao ? "checked" : ""} /> ${c.rotulo}</label>`
+    )
+    .join("");
+
+  atualizarListaExportacao();
+  document.getElementById("modal-exportar").classList.remove("hidden");
+}
+
+function fecharModalExportacao() {
+  document.getElementById("modal-exportar").classList.add("hidden");
+}
+
+function _obterCandidatosExportacao() {
+  const gruposAtivos = new Set(
+    Array.from(document.querySelectorAll(".exp-grupo-chk:checked")).map((el) => el.value)
+  );
+  const busca = (document.getElementById("exp-busca-perfil")?.value || "").trim().toLowerCase();
+
+  if (exportTipoAtual === "influenciadoras") {
+    const notaMin = Number(document.getElementById("exp-nota-min")?.value || 0);
+    return cacheInflus
+      .filter((i) => {
+        if (!gruposAtivos.has(i.status)) return false;
+        if (notaMin > 0 && (i.nota_ia == null || Number(i.nota_ia) < notaMin)) return false;
+        if (busca && !`${i.username || ""} ${i.nome || ""}`.toLowerCase().includes(busca)) return false;
+        return true;
+      })
+      .sort((a, b) => (b.nota_ia ?? -1) - (a.nota_ia ?? -1));
+  }
+
+  return cachePerfis.filter((p) => {
+    const st = p.monitorar ? "ativos" : "pausados";
+    if (!gruposAtivos.has(st)) return false;
+    if (busca && !`${p.username || ""} ${p.nome_marca || ""}`.toLowerCase().includes(busca)) return false;
+    return true;
+  });
+}
+
+function atualizarListaExportacao() {
+  const itens = _obterCandidatosExportacao();
+  const selecionados = itens.filter((x) => !exportDesmarcados.has(x.username));
+  document.getElementById("exp-contagem").textContent = String(selecionados.length);
+
+  const box = document.getElementById("exp-lista-perfis");
+  if (!itens.length) {
+    box.innerHTML = '<span class="muted">Nenhum perfil corresponde aos filtros escolhidos.</span>';
     return;
   }
-  const cabecalho = [
-    "Perfil",
-    "Link Instagram",
-    "Nome",
-    "Seguidores",
-    "Mediana Views",
-    "Nota IA",
-    "Status",
-    "Motivo Reprovacao",
-    "Justificativa IA",
-    "Convite Pronto",
-  ];
-  const linhas = [cabecalho.map(_csvCelula).join(";")];
-  for (const i of lista) {
-    linhas.push(
-      [
-        `@${i.username}`,
-        `https://instagram.com/${i.username}`,
-        i.nome || "",
-        i.seguidores ?? "",
-        i.mediana_views ?? "",
-        i.nota_ia ?? "",
-        i.status || "",
-        i.motivo_descarte || "",
-        i.justificativa_ia || "",
-        i.convite_sugerido || "",
-      ]
-        .map(_csvCelula)
-        .join(";")
-    );
-  }
-  const dataStr = new Date().toISOString().slice(0, 10);
-  const filtro = document.getElementById("filtro-influs")?.value || "todos";
-  _baixarArquivo(
-    `sonar-ig-influenciadoras-${filtro}-${dataStr}.csv`,
-    "\uFEFF" + linhas.join("\r\n"),
-    "text/csv;charset=utf-8;"
-  );
+  box.innerHTML = itens
+    .slice(0, 200)
+    .map((x) => {
+      const marcado = !exportDesmarcados.has(x.username);
+      const extra = exportTipoAtual === "influenciadoras" && x.nota_ia != null ? ` (${x.nota_ia})` : "";
+      return `<label class="check-label"><input type="checkbox" ${marcado ? "checked" : ""} onchange="togglePerfilExport('${x.username}', this.checked)" /> @${x.username}${extra}</label>`;
+    })
+    .join("");
 }
 
-function exportarPerfisCSV() {
-  if (!cachePerfis.length) {
-    alert("Nenhum perfil para exportar.");
+function togglePerfilExport(username, checked) {
+  if (checked) {
+    exportDesmarcados.delete(username);
+  } else {
+    exportDesmarcados.add(username);
+  }
+  const itens = _obterCandidatosExportacao();
+  const selecionados = itens.filter((x) => !exportDesmarcados.has(x.username));
+  document.getElementById("exp-contagem").textContent = String(selecionados.length);
+}
+
+function alternarTodosPerfisExport(marcarTodos) {
+  const itens = _obterCandidatosExportacao();
+  if (marcarTodos) {
+    itens.forEach((x) => exportDesmarcados.delete(x.username));
+  } else {
+    itens.forEach((x) => exportDesmarcados.add(x.username));
+  }
+  atualizarListaExportacao();
+}
+
+function confirmarExportacao() {
+  const formato = document.getElementById("exp-formato").value;
+  const colsBase = exportTipoAtual === "influenciadoras" ? COLUNAS_EXPORT_INFLU : COLUNAS_EXPORT_PERFIS;
+  const colsAtivasIds = new Set(
+    Array.from(document.querySelectorAll(".exp-col-chk:checked")).map((el) => el.value)
+  );
+  const cols = colsBase.filter((c) => colsAtivasIds.has(c.id));
+  if (!cols.length) {
+    alert("Selecione pelo menos uma coluna de dados.");
     return;
   }
-  const cabecalho = ["Perfil", "Link Instagram", "Marca", "Tipo", "Monitorar"];
-  const linhas = [cabecalho.map(_csvCelula).join(";")];
-  for (const p of cachePerfis) {
-    linhas.push(
-      [
-        `@${p.username}`,
-        `https://instagram.com/${p.username}`,
-        p.nome_marca || "",
-        p.tipo || "",
-        p.monitorar ? "SIM" : "NAO",
-      ]
-        .map(_csvCelula)
-        .join(";")
+
+  const itens = _obterCandidatosExportacao().filter((x) => !exportDesmarcados.has(x.username));
+  if (!itens.length) {
+    alert("Selecione pelo menos um perfil para exportar.");
+    return;
+  }
+
+  const dataStr = new Date().toISOString().slice(0, 10);
+  if (formato === "csv") {
+    const linhas = [cols.map((c) => _csvCelula(c.rotulo)).join(";")];
+    for (const item of itens) {
+      linhas.push(cols.map((c) => _csvCelula(c.fn(item))).join(";"));
+    }
+    _baixarArquivo(
+      `sonar-ig-${exportTipoAtual}-${dataStr}.csv`,
+      "\uFEFF" + linhas.join("\r\n"),
+      "text/csv;charset=utf-8;"
+    );
+  } else {
+    const titulo = exportTipoAtual === "influenciadoras" ? "Influenciadoras" : "Rastreador IG";
+    const linhas = [
+      `# Relatorio Personalizado Sonar IG: ${titulo}`,
+      `Gerado em: ${new Date().toLocaleString("pt-BR")} | Perfis: ${itens.length}`,
+      "",
+      ...itens.map((item) => "- " + cols.map((c) => `${c.rotulo}: ${c.fn(item)}`).join(" | ")),
+    ];
+    _baixarArquivo(
+      `sonar-ig-${exportTipoAtual}-${dataStr}.md`,
+      linhas.join("\n"),
+      "text/markdown;charset=utf-8;"
     );
   }
-  const dataStr = new Date().toISOString().slice(0, 10);
-  _baixarArquivo(
-    `sonar-ig-perfis-rastreador-${dataStr}.csv`,
-    "\uFEFF" + linhas.join("\r\n"),
-    "text/csv;charset=utf-8;"
-  );
+  fecharModalExportacao();
 }
 
-function exportarRelatorioResumo() {
-  const dataStr = new Date().toLocaleString("pt-BR");
-  const cont = { sugerida: 0, aprovada: 0, convidada: 0, visitou: 0, descartada: 0 };
-  for (const i of cacheInflus) {
-    if (cont[i.status] !== undefined) cont[i.status] += 1;
-  }
-  const top = [...cacheInflus]
-    .filter((i) => i.nota_ia != null)
-    .sort((a, b) => (b.nota_ia || 0) - (a.nota_ia || 0))
-    .slice(0, 15);
-
-  const linhas = [
-    `# Relatorio Sonar IG (${dataStr})`,
-    `Agencia/Visao: ${orgAtual?.nome || "Todas"}`,
-    "",
-    "## Resumo Geral",
-    `- Perfis no Rastreador IG: ${cachePerfis.length} (${cachePerfis.filter((p) => p.monitorar).length} ativos)`,
-    `- Total na base de Influenciadoras: ${cacheInflus.length}`,
-    `  - Sugeridas (aguardando avaliacao): ${cont.sugerida}`,
-    `  - Aprovadas: ${cont.aprovada}`,
-    `  - Convidadas: ${cont.convidada}`,
-    `  - Referencia / Visitou: ${cont.visitou}`,
-    `  - Reprovadas / Descartadas: ${cont.descartada}`,
-    "",
-    "## Top 15 Influenciadoras por Nota IA",
-    ...top.map(
-      (i) =>
-        `- @${i.username} | Nota: ${i.nota_ia} | Seguidores: ${i.seguidores ?? "-"} | Status: ${i.status}`
-    ),
-  ];
-  const arqData = new Date().toISOString().slice(0, 10);
-  _baixarArquivo(
-    `sonar-ig-relatorio-${arqData}.md`,
-    linhas.join("\n"),
-    "text/markdown;charset=utf-8;"
-  );
-}
+document.getElementById("exp-nota-min").addEventListener("input", atualizarListaExportacao);
+document.getElementById("exp-busca-perfil").addEventListener("input", atualizarListaExportacao);
 
 window.alternarPerfil = alternarPerfil;
 window.decidirInfluenciadora = decidirInfluenciadora;
 window.copiarEMarcarConvidada = copiarEMarcarConvidada;
-window.exportarInfluenciadorasCSV = exportarInfluenciadorasCSV;
-window.exportarPerfisCSV = exportarPerfisCSV;
-window.exportarRelatorioResumo = exportarRelatorioResumo;
+window.abrirModalExportacao = abrirModalExportacao;
+window.fecharModalExportacao = fecharModalExportacao;
+window.atualizarListaExportacao = atualizarListaExportacao;
+window.togglePerfilExport = togglePerfilExport;
+window.alternarTodosPerfisExport = alternarTodosPerfisExport;
+window.confirmarExportacao = confirmarExportacao;
 
 async function carregarDadosOrganizacao() {
   if (!orgAtual) return;
