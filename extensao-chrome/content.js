@@ -97,20 +97,13 @@ function garantirBarra() {
       enviarDecisao("descartada", motivo);
     };
     document.getElementById("sonar-btn-convite").onclick = async () => {
-      const nomePessoa =
-        dadoAtual && dadoAtual.nome
-          ? String(dadoAtual.nome).trim().split(/\s+/)[0]
-          : `@${ultimoUserLido}`;
-      const conviteBruto =
-        (dadoAtual && dadoAtual.convite_sugerido) ||
-        [
-          `Oi, ${nomePessoa}! Tudo bão? ☕🤎`,
-          "Somos da equipe Cheirin Bão! Gostamos muito do seu perfil e adoraríamos propor uma parceria com você!",
-          "Queremos te convidar para visitar uma de nossas unidades e produzir um vídeo mostrando sua experiência, o ambiente e os sabores que experimentar, além de apresentar nossa campanha de Natal, que vai dar um BYD 0KM de presente! 🎄🚗",
-          "Oferecemos um voucher de R$ 150 para consumir durante a visita, em troca da produção e publicação do vídeo em collab com nosso perfil.",
-          "Se tiver interesse, entre em contato com a gente pelo WhatsApp: (35) 99885-5589",
-        ].join("\n\n");
-      const convite = formatarParagrafosConvite(conviteBruto);
+      const convite = [
+        "Oi! Tudo bão? ☕🤎",
+        "Somos da equipe Cheirin Bão! Gostamos muito do seu perfil e adoraríamos propor uma parceria com você!",
+        "Queremos te convidar para visitar uma de nossas unidades e produzir um vídeo mostrando sua experiência, o ambiente e os sabores que experimentar, além de apresentar nossa campanha de Natal, que vai dar um BYD 0KM de presente! 🎄🚗",
+        "Oferecemos um voucher de R$ 150 para consumir durante a visita, em troca da produção e publicação do vídeo em collab com nosso perfil.",
+        "Se tiver interesse, entre em contato com a gente pelo WhatsApp: (35) 99885-5589.",
+      ].join("\n\n");
       try {
         await navigator.clipboard.writeText(convite);
       } catch {}

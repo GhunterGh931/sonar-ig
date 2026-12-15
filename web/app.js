@@ -311,12 +311,18 @@ function formatarParagrafosConvite(texto) {
   return blocos.join("\n\n");
 }
 
+const MENSAGEM_ORIGINAL_CONVITE = [
+  "Oi! Tudo bão? ☕🤎",
+  "Somos da equipe {marca}! Gostamos muito do seu perfil e adoraríamos propor uma parceria com você!",
+  "Queremos te convidar para visitar uma de nossas unidades e produzir um vídeo mostrando sua experiência, o ambiente e os sabores que experimentar, além de apresentar {oferta}",
+  "Oferecemos um voucher de {voucher} para consumir durante a visita, em troca da produção e publicação do vídeo em collab com nosso perfil.",
+  "Se tiver interesse, entre em contato com a gente pelo WhatsApp: {whatsapp}.",
+].join("\n\n");
+
 async function copiarEMarcarConvidada(itemId) {
   const item = cacheInflus.find((x) => x.id === itemId);
   if (!item || !orgAtual) return;
-  const texto = item.convite_sugerido
-    ? formatarParagrafosConvite(item.convite_sugerido)
-    : gerarMensagemVariada(item);
+  const texto = gerarMensagemVariada(item);
   try {
     await navigator.clipboard.writeText(texto);
   } catch {}
@@ -689,14 +695,7 @@ function gerarMensagemVariada(item) {
     const escolhido = _sortear(modelos);
     return formatarParagrafosConvite(aplicarPlaceholdersModelo(escolhido.texto, item));
   }
-
-  const p1 = aplicarPlaceholdersModelo(_sortear(SAUDACOES_CONVITE), item);
-  const p2 = aplicarPlaceholdersModelo(_sortear(APRESENTACOES_CONVITE), item);
-  const p3 = aplicarPlaceholdersModelo(_sortear(CONVITES_MEIO), item);
-  const p4 = aplicarPlaceholdersModelo(_sortear(BENEFICIOS_CONVITE), item);
-  const p5 = aplicarPlaceholdersModelo(_sortear(FECHAMENTOS_CONVITE), item);
-
-  return formatarParagrafosConvite([p1, p2, p3, p4, p5].join("\n\n"));
+  return formatarParagrafosConvite(aplicarPlaceholdersModelo(MENSAGEM_ORIGINAL_CONVITE, item));
 }
 
 function _obterFilaAprovadas() {
