@@ -319,10 +319,14 @@ const MENSAGEM_ORIGINAL_CONVITE = [
   "Se tiver interesse, entre em contato com a gente pelo WhatsApp: {whatsapp}.",
 ].join("\n\n");
 
+function textoParaClipboardInstagram(texto) {
+  return formatarParagrafosConvite(texto).replace(/\n\n/g, "\n\u200B\n");
+}
+
 async function copiarEMarcarConvidada(itemId) {
   const item = cacheInflus.find((x) => x.id === itemId);
   if (!item || !orgAtual) return;
-  const texto = gerarMensagemVariada(item);
+  const texto = textoParaClipboardInstagram(gerarMensagemVariada(item));
   try {
     await navigator.clipboard.writeText(texto);
   } catch {}
@@ -775,7 +779,7 @@ async function enviarConviteAssistido() {
   if (texto) {
     document.getElementById("convite-texto").value = texto;
     try {
-      await navigator.clipboard.writeText(texto);
+      await navigator.clipboard.writeText(textoParaClipboardInstagram(texto));
     } catch {}
   }
 

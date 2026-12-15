@@ -97,13 +97,15 @@ function garantirBarra() {
       enviarDecisao("descartada", motivo);
     };
     document.getElementById("sonar-btn-convite").onclick = async () => {
-      const convite = [
+      const paragrafos = [
         "Oi! Tudo bão? ☕🤎",
         "Somos da equipe Cheirin Bão! Gostamos muito do seu perfil e adoraríamos propor uma parceria com você!",
         "Queremos te convidar para visitar uma de nossas unidades e produzir um vídeo mostrando sua experiência, o ambiente e os sabores que experimentar, além de apresentar nossa campanha de Natal, que vai dar um BYD 0KM de presente! 🎄🚗",
         "Oferecemos um voucher de R$ 150 para consumir durante a visita, em troca da produção e publicação do vídeo em collab com nosso perfil.",
         "Se tiver interesse, entre em contato com a gente pelo WhatsApp: (35) 99885-5589.",
-      ].join("\n\n");
+      ];
+      // Usa caractere invisivel na linha em branco para o chat do Instagram Web nao juntar os paragrafos
+      const convite = paragrafos.join("\n\u200B\n");
       try {
         await navigator.clipboard.writeText(convite);
       } catch {}
@@ -143,7 +145,7 @@ async function carregarPerfilAtual() {
   if (user === ultimoUserLido) return;
   ultimoUserLido = user;
 
-  document.getElementById("sonar-user").textContent = `@${user}`;
+  document.getElementById("sonar-user").textContent = `@${user} · v1.1`;
   document.getElementById("sonar-status").textContent = "Carregando...";
   document.getElementById("sonar-meta").textContent = "Consultando Sonar IG...";
 
