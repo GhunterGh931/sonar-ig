@@ -1,10 +1,13 @@
+import csv
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
 
@@ -37,6 +40,34 @@ def headers() -> dict[str, str]:
     return {"X-Worker-Token": WORKER_TOKEN}
 
 
+def _post_com_retry(
+    client: httpx.Client,
+    url: str,
+    *,
+    json_body: dict[str, Any] | None = None,
+    params: dict[str, Any] | None = None,
+    tentativas: int = 4,
+) -> httpx.Response:
+    ultimo_erro: Exception | None = None
+    for i in range(tentativas):
+        try:
+            resp = client.post(
+                url,
+                json=json_body,
+                params=params,
+                headers=headers(),
+                timeout=60.0,
+            )
+            resp.raise_for_status()
+            return resp
+        except Exception as exc:
+            ultimo_erro = exc
+            if i < tentativas - 1:
+                time.sleep(5 * (i + 1))
+    assert ultimo_erro is not None
+    raise ultimo_erro
+
+
 def enviar_heartbeat(client: httpx.Client, status_atual: str = "online") -> None:
     payload = {
         "worker_id": WORKER_ID,
@@ -44,31 +75,51 @@ def enviar_heartbeat(client: httpx.Client, status_atual: str = "online") -> None
         "nome_maquina": socket.gethostname(),
         "sistema_operacional": f"{platform.system()} {platform.release()}",
         "status": status_atual,
-        "detalhes": {"versao_worker": "0.2.0"},
+        "detalhes": {"versao_worker": "0.3.0"},
     }
     try:
-        client.post(f"{API_URL}/api/worker/heartbeat", json=payload, headers=headers())
+        client.post(
+            f"{API_URL}/api/worker/heartbeat",
+            json=payload,
+            headers=headers(),
+            timeout=30.0,
+        )
     except Exception as exc:
         _registrar_log_interno(f"heartbeat erro: {exc}")
 
 
-def _rodar_processo(args: list[str], cwd: Path, timeout_seg: int = 1800) -> int:
+def _rodar_processo(
+    client: httpx.Client, args: list[str], cwd: Path, timeout_seg: int = 3600
+) -> int:
     env = os.environ.copy()
     env["PAINEL_IG"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
 
+    parar_ping = threading.Event()
+
+    def _manter_vivo() -> None:
+        while not parar_ping.wait(60):
+            enviar_heartbeat(client, "ocupado")
+
+    t_ping = threading.Thread(target=_manter_vivo, daemon=True)
+    t_ping.start()
+
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    proc = subprocess.run(
-        args,
-        cwd=str(cwd),
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout_seg,
-        creationflags=creationflags,
-    )
+    try:
+        proc = subprocess.run(
+            args,
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_seg,
+            creationflags=creationflags,
+        )
+    finally:
+        parar_ping.set()
+
     if proc.stdout:
         _registrar_log_interno(f"STDOUT ({cwd.name}):\n{proc.stdout[-2500:]}")
     if proc.stderr:
@@ -76,53 +127,68 @@ def _rodar_processo(args: list[str], cwd: Path, timeout_seg: int = 1800) -> int:
     return proc.returncode
 
 
+def _numero_int(val: Any) -> int | None:
+    if val is None:
+        return None
+    digs = re.sub(r"\D", "", str(val))
+    return int(digs) if digs else None
+
+
+def _limpar_user(val: str | None) -> str:
+    if not val:
+        return ""
+    s = str(val).strip()
+    m = re.search(r"instagram\.com/([A-Za-z0-9._]+)", s, re.I)
+    if m:
+        s = m.group(1)
+    return s.lstrip("@").strip().strip("/").lower()
+
+
 def _sincronizar_influenciadoras(
     client: httpx.Client, org_id: str, pasta: Path
 ) -> int:
-    arq_json = pasta / "influenciadoras_sugeridas.json"
-    if not arq_json.exists():
-        return 0
-    try:
-        bruto = json.loads(arq_json.read_text(encoding="utf-8"))
-    except Exception as exc:
-        _registrar_log_interno(f"falha ao ler JSON de influenciadoras: {exc}")
-        return 0
+    rel_dir = pasta / "relatorios"
+    itens_map: dict[str, dict[str, Any]] = {}
 
-    lista = bruto if isinstance(bruto, list) else bruto.get("perfis", [])
-    itens = []
-    for row in lista[-50:]:
-        if not isinstance(row, dict):
-            continue
-        user = (row.get("username") or row.get("usuario") or row.get("arroba") or "").strip().lstrip("@")
-        if not user:
-            continue
-        nota = row.get("nota") or row.get("nota_ia") or row.get("score")
-        try:
-            nota_int = max(0, min(100, int(round(float(nota))))) if nota is not None else None
-        except Exception:
-            nota_int = None
-        itens.append(
-            {
-                "username": user,
-                "nome": row.get("nome") or row.get("name"),
-                "seguidores": row.get("seguidores") or row.get("followers"),
-                "mediana_views": row.get("mediana_views") or row.get("views_mediana"),
-                "nota_ia": nota_int,
-                "justificativa_ia": row.get("justificativa") or row.get("motivo"),
-                "convite_sugerido": row.get("convite"),
-                "origem": "hibrido",
-            }
-        )
+    if rel_dir.exists():
+        csvs = sorted(rel_dir.glob("influenciadoras-*.csv"), key=lambda p: p.stat().st_mtime)
+        if csvs:
+            ultimo_csv = csvs[-1]
+            try:
+                texto = ultimo_csv.read_text(encoding="utf-8-sig", errors="replace")
+                primeira = texto.split("\n", 1)[0]
+                sep = ";" if primeira.count(";") >= primeira.count(",") else ","
+                for row in csv.DictReader(texto.splitlines(keepends=True), delimiter=sep):
+                    norm = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
+                    user = _limpar_user(
+                        norm.get("perfil") or norm.get("usuario") or norm.get("username") or norm.get("link")
+                    )
+                    if not user:
+                        continue
+                    nota_raw = _numero_int(norm.get("nota (0 a 100)") or norm.get("nota"))
+                    nota_int = max(0, min(100, nota_raw)) if nota_raw is not None else None
+                    itens_map[user] = {
+                        "username": user,
+                        "nome": norm.get("nome") or None,
+                        "seguidores": _numero_int(norm.get("seguidores")),
+                        "mediana_views": _numero_int(norm.get("mediana views reels") or norm.get("mediana views")),
+                        "nota_ia": nota_int,
+                        "justificativa_ia": norm.get("por que escolhi") or norm.get("justificativa") or None,
+                        "convite_sugerido": norm.get("convite pronto") or norm.get("convite") or None,
+                        "origem": "hibrido",
+                    }
+            except Exception as exc:
+                _registrar_log_interno(f"falha ao ler CSV de influenciadoras: {exc}")
 
+    itens = list(itens_map.values())
     if not itens:
         return 0
 
-    resp = client.post(
+    resp = _post_com_retry(
+        client,
         f"{API_URL}/api/worker/resultados/influenciadoras",
-        json={"org_id": org_id, "itens": itens},
-        headers=headers(),
+        json_body={"org_id": org_id, "itens": itens},
     )
-    resp.raise_for_status()
     return int((resp.json() or {}).get("salvos", 0))
 
 
@@ -132,7 +198,7 @@ def executar_tarefa(
     modulo = tarefa.get("modulo")
     tipo = tarefa.get("tipo_tarefa")
     org_id = tarefa.get("org_id")
-    python_exec = sys.executable if not getattr(sys, "frozen", False) else "python"
+    python_exec = "python"
 
     _registrar_log_interno(f"Iniciando tarefa #{tarefa.get('id')} ({modulo} / {tipo})")
 
@@ -166,7 +232,9 @@ def executar_tarefa(
                 cmd = [python_exec, "rastreador.py", "--agendado"]
                 ok_msg = "Rodada completa de monitoramento concluida com sucesso."
 
-            codigo = _rodar_processo(cmd, pasta, timeout_seg=7200 if tipo == "panorama_alunos" else 1800)
+            codigo = _rodar_processo(
+                client, cmd, pasta, timeout_seg=7200 if tipo == "panorama_alunos" else 2400
+            )
             if codigo == 0:
                 return ("concluida", ok_msg, {"modulo": modulo, "tipo": tipo})
             return (
@@ -258,7 +326,7 @@ def executar_tarefa(
                 ]
                 ok_msg = "Busca hibrida concluida com sucesso."
 
-            codigo = _rodar_processo(cmd, pasta)
+            codigo = _rodar_processo(client, cmd, pasta, timeout_seg=3600)
             salvos = _sincronizar_influenciadoras(client, org_id, pasta) if org_id else 0
             if codigo == 0:
                 resumo = f"{ok_msg} ({salvos} perfis sincronizados)." if salvos else ok_msg
@@ -284,30 +352,31 @@ def loop_principal() -> None:
         return
 
     _registrar_log_interno(f"Worker '{WORKER_ID}' iniciado em {API_URL}")
-    with httpx.Client(timeout=30.0) as client:
+    with httpx.Client(timeout=60.0) as client:
         while True:
             try:
                 enviar_heartbeat(client, "online")
-                resp = client.post(
+                resp = _post_com_retry(
+                    client,
                     f"{API_URL}/api/worker/proxima-tarefa",
                     params={"worker_id": WORKER_ID},
-                    headers=headers(),
+                    tentativas=2,
                 )
-                resp.raise_for_status()
                 tarefa = (resp.json() or {}).get("tarefa")
 
                 if tarefa:
                     enviar_heartbeat(client, "ocupado")
                     status_final, resumo, resultado = executar_tarefa(client, tarefa)
-                    client.post(
+                    _post_com_retry(
+                        client,
                         f"{API_URL}/api/worker/tarefas/{tarefa['id']}/concluir",
-                        json={
+                        json_body={
                             "status": status_final,
                             "progresso": 100 if status_final == "concluida" else 0,
                             "log_resumo": resumo,
                             "resultado": resultado,
                         },
-                        headers=headers(),
+                        tentativas=4,
                     )
                     enviar_heartbeat(client, "online")
                 else:
