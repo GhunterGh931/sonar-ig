@@ -878,6 +878,20 @@ async function inicializarAppLogado(sessao) {
       ? `Visao: ${orgAtual.nome}`
       : `Org: ${orgAtual.nome} (${orgAtual.plano})`;
     aplicarVisibilidadeModulos(orgAtual.modulos_ativos);
+
+    // Sincroniza sessao automaticamente com a Extensao Sonar IG (sem precisar digitar senha nela)
+    window.postMessage(
+      {
+        tipo: "SONAR_IG_SYNC_SESSAO",
+        sessao: {
+          access_token: sessao.access_token,
+          email: sessao.user.email,
+          org_id: ehSuperAdmin ? "todas" : orgAtual.id,
+          org_nome: ehSuperAdmin ? "Gerente Geral" : orgAtual.nome,
+        },
+      },
+      window.location.origin
+    );
     await carregarDadosOrganizacao();
     iniciarRealtime();
     if (intervaloAtualizacao) clearInterval(intervaloAtualizacao);

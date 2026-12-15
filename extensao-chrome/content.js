@@ -1,7 +1,13 @@
 const API_URL = "https://sonar-ig-backend.onrender.com";
 
 if (window.location.hostname === "sonar-ig.vercel.app") {
-  document.documentElement.dataset.sonarExtensao = "1.0.0";
+  document.documentElement.dataset.sonarExtensao = "1.0.1";
+  window.addEventListener("message", (event) => {
+    if (event.origin !== "https://sonar-ig.vercel.app") return;
+    if (event.data && event.data.tipo === "SONAR_IG_SYNC_SESSAO" && event.data.sessao) {
+      chrome.storage.local.set({ sonar_sessao: event.data.sessao });
+    }
+  });
 }
 
 const ROTAS_IGNORADAS = new Set([

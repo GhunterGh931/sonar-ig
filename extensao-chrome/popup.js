@@ -14,6 +14,10 @@ function atualizarTela(sessao) {
 
 chrome.storage.local.get(["sonar_sessao"], (res) => atualizarTela(res.sonar_sessao));
 
+document.getElementById("btn-abrir-painel").addEventListener("click", () => {
+  chrome.tabs.create({ url: "https://sonar-ig.vercel.app" });
+});
+
 document.getElementById("btn-entrar").addEventListener("click", async () => {
   const email = document.getElementById("email").value.trim();
   const password = document.getElementById("senha").value;
