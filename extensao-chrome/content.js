@@ -46,6 +46,15 @@ function formatarParagrafosConvite(texto) {
     .split(/\n+/)
     .map((b) => b.trim())
     .filter(Boolean)
+    .map((b, idx) => {
+      if (idx === 0 && !b.includes("☕") && !b.includes("🤎")) {
+        return `${b} ☕🤎`;
+      }
+      if (/byd|natal/i.test(b) && !b.includes("🎄") && !b.includes("🚗")) {
+        return `${b} 🎄🚗`;
+      }
+      return b;
+    })
     .join("\n\n");
 }
 

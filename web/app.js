@@ -298,7 +298,16 @@ function formatarParagrafosConvite(texto) {
   const blocos = s
     .split(/\n+/)
     .map((b) => b.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .map((b, idx) => {
+      if (idx === 0 && !b.includes("☕") && !b.includes("🤎")) {
+        return `${b} ☕🤎`;
+      }
+      if (/byd|natal/i.test(b) && !b.includes("🎄") && !b.includes("🚗")) {
+        return `${b} 🎄🚗`;
+      }
+      return b;
+    });
   return blocos.join("\n\n");
 }
 
