@@ -62,11 +62,77 @@ function aplicarVisibilidadeModulos(modulosAtivos) {
   });
 }
 
+function renderizarMonitorAoVivo(lista) {
+  const card = document.getElementById("card-live-exec");
+  if (!card) return;
+  const ativa = lista.find((t) => t.status === "em_execucao");
+  if (!ativa) {
+    card.classList.add("hidden");
+    return;
+  }
+
+  card.classList.remove("hidden");
+  const res = ativa.resultado || {};
+  const pct = Number(ativa.progresso || 5);
+  const perfilAtual = res.perfil_atual || "";
+  const perfisVistos = Array.isArray(res.perfis_vistos) ? res.perfis_vistos : [];
+  const eventos = Array.isArray(res.eventos) ? res.eventos : [];
+
+  document.getElementById("live-titulo").textContent =
+    `Ao vivo: #${ativa.id} (${ativa.modulo} / ${ativa.tipo_tarefa})`;
+  document.getElementById("live-etapa").textContent =
+    res.etapa_atual || ativa.log_resumo || "Processando...";
+  document.getElementById("live-pct").textContent = `${pct}%`;
+  document.getElementById("live-bar").style.width = `${Math.max(5, Math.min(100, pct))}%`;
+  const btnCancelLive = document.getElementById("btn-cancelar-live");
+  if (btnCancelLive) {
+    btnCancelLive.onclick = () => cancelarTarefa(ativa.id);
+  }
+
+  const chipsEl = document.getElementById("live-chips");
+  if (!perfisVistos.length) {
+    chipsEl.innerHTML = '<span class="muted">Aguardando primeiro perfil...</span>';
+  } else {
+    chipsEl.innerHTML = perfisVistos
+      .map(
+        (u) =>
+          `<a class="chip ${u === perfilAtual ? "atual" : ""}" href="https://instagram.com/${u}" target="_blank" rel="noopener">@${u}</a>`
+      )
+      .join("");
+  }
+
+  const feedEl = document.getElementById("live-eventos");
+  if (!eventos.length) {
+    feedEl.innerHTML = "<div>Iniciando motor de coleta...</div>";
+  } else {
+    feedEl.innerHTML = eventos
+      .slice(-8)
+      .map((ev) => `<div>&gt; ${ev}</div>`)
+      .join("");
+    feedEl.scrollTop = feedEl.scrollHeight;
+  }
+}
+
+async function cancelarTarefa(tarefaId) {
+  if (!orgAtual) return;
+  try {
+    await apiFetch(`/api/tarefas/${orgAtual.id}/${tarefaId}/cancelar`, {
+      method: "POST",
+    });
+    await carregarDadosOrganizacao();
+  } catch (err) {
+    alert(`Erro ao cancelar tarefa: ${err.message}`);
+  }
+}
+
+window.cancelarTarefa = cancelarTarefa;
+
 function renderizarTabelaTarefas(lista) {
+  renderizarMonitorAoVivo(lista);
   const tbody = document.getElementById("tabela-tarefas");
   document.getElementById("kpi-tarefas").textContent = String(lista.length);
   if (!lista.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="muted">Nenhuma tarefa registrada ainda.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="muted">Nenhuma tarefa registrada ainda.</td></tr>';
     return;
   }
   tbody.innerHTML = lista
@@ -78,6 +144,13 @@ function renderizarTabelaTarefas(lista) {
         <td>${t.tipo_tarefa}</td>
         <td><span class="badge ${t.status}">${t.status}</span></td>
         <td class="muted">${t.log_resumo || "Aguardando worker"}</td>
+        <td>
+          ${
+            t.status === "pendente" || t.status === "em_execucao"
+              ? `<button class="btn btn-danger btn-sm" onclick="cancelarTarefa(${t.id})">Cancelar</button>`
+              : "-"
+          }
+        </td>
       </tr>`
     )
     .join("");
@@ -322,7 +395,7 @@ async function inicializarAppLogado(sessao) {
     if (intervaloAtualizacao) clearInterval(intervaloAtualizacao);
     intervaloAtualizacao = setInterval(() => {
       if (sessaoAtual && orgAtual) carregarDadosOrganizacao();
-    }, 8000);
+    }, 4000);
   } catch (err) {
     document.getElementById("status-worker-texto").textContent = "Conectando ao servidor...";
     setTimeout(() => {

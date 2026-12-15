@@ -88,43 +88,168 @@ def enviar_heartbeat(client: httpx.Client, status_atual: str = "online") -> None
         _registrar_log_interno(f"heartbeat erro: {exc}")
 
 
+def _sanitizar_linha_publica(linha: str) -> str:
+    txt = re.sub(r"[A-Za-z]:\\[^\s'\"]+", "[local]", linha)
+    txt = re.sub(r"\b[\w\-]+\.py\b", "[motor]", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt[:180]
+
+
+def _extrair_arrobas(linha: str) -> list[str]:
+    achados = re.findall(r"@([A-Za-z0-9._]{2,40})", linha)
+    ignorados = {"gmail.com", "hotmail.com", "outlook.com", "yahoo.com"}
+    saida = []
+    for u in achados:
+        ul = u.strip(".").lower()
+        if ul and ul not in ignorados and not ul.endswith(".com"):
+            saida.append(ul)
+    return saida
+
+
+def _enviar_progresso(
+    client: httpx.Client,
+    tarefa_id: int | None,
+    progresso: int,
+    resumo: str,
+    resultado: dict[str, Any],
+) -> bool:
+    if not tarefa_id:
+        return False
+    try:
+        resp = client.post(
+            f"{API_URL}/api/worker/tarefas/{tarefa_id}/progresso",
+            json={
+                "progresso": max(1, min(99, progresso)),
+                "log_resumo": resumo[:200],
+                "resultado": resultado,
+            },
+            headers=headers(),
+            timeout=20.0,
+        )
+        if resp.ok:
+            return bool((resp.json() or {}).get("cancelar", False))
+    except Exception:
+        pass
+    return False
+
+
 def _rodar_processo(
-    client: httpx.Client, args: list[str], cwd: Path, timeout_seg: int = 3600
-) -> int:
+    client: httpx.Client,
+    args: list[str],
+    cwd: Path,
+    timeout_seg: int = 3600,
+    tarefa_id: int | None = None,
+) -> tuple[int, dict[str, Any]]:
     env = os.environ.copy()
     env["PAINEL_IG"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
 
     parar_ping = threading.Event()
+    perfis_vistos: list[str] = []
+    eventos: list[str] = []
+    estado = {"perfil_atual": "", "etapa": "Iniciando execucao...", "progresso": 8}
 
     def _manter_vivo() -> None:
-        while not parar_ping.wait(60):
+        while not parar_ping.wait(45):
             enviar_heartbeat(client, "ocupado")
 
     t_ping = threading.Thread(target=_manter_vivo, daemon=True)
     t_ping.start()
 
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    proc = subprocess.Popen(
+        args,
+        cwd=str(cwd),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        creationflags=creationflags,
+    )
+
+    inicio = time.time()
+    ultimo_envio = 0.0
+    linhas_log: list[str] = []
+
     try:
-        proc = subprocess.run(
-            args,
-            cwd=str(cwd),
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_seg,
-            creationflags=creationflags,
-        )
+        assert proc.stdout is not None
+        for linha_bruta in proc.stdout:
+            if time.time() - inicio > timeout_seg:
+                proc.kill()
+                raise subprocess.TimeoutExpired(args, timeout_seg)
+
+            linha = linha_bruta.strip()
+            if not linha:
+                continue
+
+            linhas_log.append(linha)
+            if len(linhas_log) > 200:
+                linhas_log = linhas_log[-200:]
+
+            limpa = _sanitizar_linha_publica(linha)
+            for u in _extrair_arrobas(linha):
+                estado["perfil_atual"] = u
+                if u not in perfis_vistos:
+                    perfis_vistos.append(u)
+                    if len(perfis_vistos) > 40:
+                        perfis_vistos = perfis_vistos[-40:]
+
+            if limpa and not limpa.startswith("==="):
+                estado["etapa"] = limpa
+                eventos.append(limpa)
+                if len(eventos) > 12:
+                    eventos = eventos[-12:]
+
+            # Estimativa suave de progresso baseada em perfis vistos/etapas
+            estado["progresso"] = min(92, 10 + len(perfis_vistos) * 5 + len(eventos))
+
+            agora = time.time()
+            if agora - ultimo_envio >= 3.0:
+                ultimo_envio = agora
+                resumo = (
+                    f"Analisando @{estado['perfil_atual']} ({len(perfis_vistos)} vistos)"
+                    if estado["perfil_atual"]
+                    else estado["etapa"]
+                )
+                cancelar = _enviar_progresso(
+                    client,
+                    tarefa_id,
+                    estado["progresso"],
+                    resumo,
+                    {
+                        "perfil_atual": estado["perfil_atual"],
+                        "etapa_atual": estado["etapa"],
+                        "perfis_vistos": perfis_vistos,
+                        "eventos": eventos,
+                    },
+                )
+                if cancelar:
+                    _registrar_log_interno(f"Tarefa #{tarefa_id} cancelada pelo usuario.")
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                    break
+
+        codigo = proc.wait(timeout=30)
     finally:
         parar_ping.set()
 
-    if proc.stdout:
-        _registrar_log_interno(f"STDOUT ({cwd.name}):\n{proc.stdout[-2500:]}")
-    if proc.stderr:
-        _registrar_log_interno(f"STDERR ({cwd.name}):\n{proc.stderr[-1500:]}")
-    return proc.returncode
+    if linhas_log:
+        _registrar_log_interno(f"SAIDA ({cwd.name}):\n" + "\n".join(linhas_log[-60:]))
+
+    resumo_final = {
+        "perfil_atual": estado["perfil_atual"],
+        "etapa_atual": estado["etapa"],
+        "perfis_vistos": perfis_vistos,
+        "eventos": eventos,
+    }
+    return codigo, resumo_final
 
 
 def _numero_int(val: Any) -> int | None:
@@ -232,15 +357,19 @@ def executar_tarefa(
                 cmd = [python_exec, "rastreador.py", "--agendado"]
                 ok_msg = "Rodada completa de monitoramento concluida com sucesso."
 
-            codigo = _rodar_processo(
-                client, cmd, pasta, timeout_seg=7200 if tipo == "panorama_alunos" else 2400
+            codigo, detalhe_exec = _rodar_processo(
+                client,
+                cmd,
+                pasta,
+                timeout_seg=7200 if tipo == "panorama_alunos" else 2400,
+                tarefa_id=tarefa.get("id"),
             )
             if codigo == 0:
-                return ("concluida", ok_msg, {"modulo": modulo, "tipo": tipo})
+                return ("concluida", ok_msg, {"modulo": modulo, "tipo": tipo, **detalhe_exec})
             return (
                 "erro",
                 "A operacao de monitoramento foi interrompida antes do fim.",
-                {"modulo": modulo, "tipo": tipo},
+                {"modulo": modulo, "tipo": tipo, **detalhe_exec},
             )
 
         if modulo == "influenciadoras":
@@ -326,15 +455,25 @@ def executar_tarefa(
                 ]
                 ok_msg = "Busca hibrida concluida com sucesso."
 
-            codigo = _rodar_processo(client, cmd, pasta, timeout_seg=3600)
+            codigo, detalhe_exec = _rodar_processo(
+                client,
+                cmd,
+                pasta,
+                timeout_seg=3600,
+                tarefa_id=tarefa.get("id"),
+            )
             salvos = _sincronizar_influenciadoras(client, org_id, pasta) if org_id else 0
             if codigo == 0:
                 resumo = f"{ok_msg} ({salvos} perfis sincronizados)." if salvos else ok_msg
-                return ("concluida", resumo, {"modulo": modulo, "tipo": tipo, "salvos": salvos})
+                return (
+                    "concluida",
+                    resumo,
+                    {"modulo": modulo, "tipo": tipo, "salvos": salvos, **detalhe_exec},
+                )
             return (
                 "erro",
                 "A operacao de influenciadoras foi pausada ou interrompida.",
-                {"modulo": modulo, "tipo": tipo, "salvos": salvos},
+                {"modulo": modulo, "tipo": tipo, "salvos": salvos, **detalhe_exec},
             )
 
         return ("erro", "Tipo de operacao nao suportado.", {})

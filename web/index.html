@@ -74,6 +74,28 @@
         </div>
       </header>
 
+      <!-- Monitor ao vivo (aparece automaticamente quando ha tarefa rodando) -->
+      <section id="card-live-exec" class="card live-card hidden">
+        <div class="topbar">
+          <div>
+            <h2 id="live-titulo">Execucao em andamento...</h2>
+            <p id="live-etapa" class="muted">Aguardando primeira leitura...</p>
+          </div>
+          <div class="actions">
+            <span class="badge em_execucao" id="live-pct">0%</span>
+            <button class="btn btn-danger btn-sm" id="btn-cancelar-live" type="button">Cancelar</button>
+          </div>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="live-bar" style="width: 8%;"></div>
+        </div>
+        <div>
+          <div class="muted" style="margin-bottom: 6px;">Perfis analisados nesta rodada:</div>
+          <div id="live-chips" class="chips-wrap"></div>
+        </div>
+        <div id="live-eventos" class="live-feed"></div>
+      </section>
+
       <!-- Banner de primeiro acesso -->
       <section id="card-criar-org" class="card hidden">
         <h2>Primeiro acesso: crie sua organizacao</h2>
@@ -299,10 +321,11 @@
                   <th>Tarefa</th>
                   <th>Status</th>
                   <th>Resumo</th>
+                  <th>Acao</th>
                 </tr>
               </thead>
               <tbody id="tabela-tarefas">
-                <tr><td colspan="5" class="muted">Nenhuma tarefa registrada ainda.</td></tr>
+                <tr><td colspan="6" class="muted">Nenhuma tarefa registrada ainda.</td></tr>
               </tbody>
             </table>
           </div>

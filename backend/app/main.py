@@ -73,6 +73,12 @@ class WorkerHeartbeatRequest(BaseModel):
     detalhes: dict[str, Any] = Field(default_factory=dict)
 
 
+class WorkerProgressoRequest(BaseModel):
+    progresso: int = Field(default=10, ge=0, le=100)
+    log_resumo: str = ""
+    resultado: dict[str, Any] = Field(default_factory=dict)
+
+
 class WorkerConcluirRequest(BaseModel):
     status: str = Field(pattern="^(concluida|erro)$")
     progresso: int = Field(default=100, ge=0, le=100)
@@ -367,6 +373,27 @@ def listar_tarefas(
     return {"tarefas": tarefas.data or [], "workers": workers.data or []}
 
 
+@app.post("/api/tarefas/{org_id}/{tarefa_id}/cancelar")
+def cancelar_tarefa(
+    org_id: str,
+    tarefa_id: int,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    _garantir_membro(sb, org_id, usuario)
+    q = sb.table("fila_tarefas").update(
+        {
+            "status": "cancelada",
+            "log_resumo": "Cancelada pelo usuario.",
+            "finalizado_em": datetime.now(timezone.utc).isoformat(),
+        }
+    ).eq("id", tarefa_id).in_("status", ["pendente", "em_execucao"])
+    if org_id != "todas":
+        q = q.eq("org_id", org_id)
+    res = q.execute()
+    return {"tarefa": (res.data or [{}])[0]}
+
+
 @app.get("/api/perfis/{org_id}")
 def listar_perfis(
     org_id: str,
@@ -523,6 +550,33 @@ def worker_proxima_tarefa(
     if not atualizada.data:
         return {"tarefa": None}
     return {"tarefa": atualizada.data[0]}
+
+
+@app.post("/api/worker/tarefas/{tarefa_id}/progresso")
+def worker_progresso_tarefa(
+    tarefa_id: int,
+    body: WorkerProgressoRequest,
+    _: None = Depends(exigir_worker_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    atual = (
+        sb.table("fila_tarefas")
+        .select("status")
+        .eq("id", tarefa_id)
+        .limit(1)
+        .execute()
+    )
+    if atual.data and atual.data[0].get("status") == "cancelada":
+        return {"ok": True, "cancelar": True}
+
+    sb.table("fila_tarefas").update(
+        {
+            "progresso": body.progresso,
+            "log_resumo": body.log_resumo,
+            "resultado": body.resultado,
+        }
+    ).eq("id", tarefa_id).eq("status", "em_execucao").execute()
+    return {"ok": True, "cancelar": False}
 
 
 @app.post("/api/worker/tarefas/{tarefa_id}/concluir")
