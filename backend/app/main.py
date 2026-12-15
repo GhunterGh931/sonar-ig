@@ -3,6 +3,7 @@ import re
 from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+import httpx
 from pydantic import BaseModel, Field
 
 from .auth import (
@@ -469,6 +470,49 @@ def listar_influenciadoras(
     return {"influenciadoras": res.data or []}
 
 
+_MAPA_STATUS_SHEET = {
+    "sugerida": "Avaliar",
+    "aprovada": "Convidar",
+    "convidada": "Aguardando resposta",
+    "descartada": "Descartar",
+    "visitou": "Concluido",
+}
+
+
+def _sincronizar_linha_google_sheet(item: dict[str, Any]) -> bool:
+    if not settings.gsheet_webapp_url or not item.get("username"):
+        return False
+    status_sheet = _MAPA_STATUS_SHEET.get(item.get("status") or "", "Avaliar")
+    hoje_br = datetime.now(timezone.utc).strftime("%d/%m/%Y")
+    payload_item = {
+        "Status": status_sheet,
+        "Motivo do descarte": item.get("motivo_descarte") or "",
+        "Perfil": f"@{item['username']}",
+        "Nome": item.get("nome") or "",
+        "Link": f"https://instagram.com/{item['username']}",
+        "Seguidores": item.get("seguidores") or "",
+        "Views medianas dos Reels": item.get("mediana_views") or "",
+        "Nota (0 a 100)": item.get("nota_ia") if item.get("nota_ia") is not None else "",
+        "Por que escolhi": item.get("justificativa_ia") or "",
+        "Convite pronto": item.get("convite_sugerido") or "",
+        "Data do convite": hoje_br if item.get("status") == "convidada" else "",
+    }
+    try:
+        resp = httpx.post(
+            settings.gsheet_webapp_url,
+            json={
+                "key": settings.gsheet_webapp_key,
+                "atualizar_existente": True,
+                "itens": [payload_item],
+            },
+            timeout=25.0,
+            follow_redirects=True,
+        )
+        return resp.status_code == 200
+    except Exception:
+        return False
+
+
 @app.patch("/api/influenciadoras/{org_id}/{item_id}")
 def atualizar_influenciadora(
     org_id: str,
@@ -488,7 +532,9 @@ def atualizar_influenciadora(
     if org_id != "todas":
         q = q.eq("org_id", org_id)
     res = q.execute()
-    return {"influenciadora": (res.data or [{}])[0]}
+    atualizado = (res.data or [{}])[0]
+    sincronizado_sheet = _sincronizar_linha_google_sheet(atualizado) if atualizado else False
+    return {"influenciadora": atualizado, "google_sheets_atualizado": sincronizado_sheet}
 
 
 # =============================================================================

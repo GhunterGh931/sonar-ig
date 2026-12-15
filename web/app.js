@@ -200,14 +200,16 @@ function renderizarPerfis() {
 function obterInfluenciadorasFiltradas() {
   const busca = (document.getElementById("busca-influs")?.value || "").trim().toLowerCase();
   const filtro = document.getElementById("filtro-influs")?.value || "todos";
-  return cacheInflus.filter((i) => {
+  const lista = cacheInflus.filter((i) => {
     if (filtro !== "todos" && i.status !== filtro) return false;
+    if (filtro === "sugerida" && i.nota_ia == null && !busca) return false;
     if (busca) {
       const alvo = `${i.username || ""} ${i.nome || ""}`.toLowerCase();
       if (!alvo.includes(busca)) return false;
     }
     return true;
   });
+  return lista.sort((a, b) => (b.nota_ia ?? -1) - (a.nota_ia ?? -1));
 }
 
 function renderizarInfluenciadoras() {

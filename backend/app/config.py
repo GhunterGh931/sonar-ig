@@ -20,6 +20,8 @@ class Settings:
     supabase_url: str = os.getenv("SUPABASE_URL", "").strip()
     supabase_service_role_key: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     worker_shared_secret: str = os.getenv("WORKER_SHARED_SECRET", "").strip()
+    gsheet_webapp_url: str = os.getenv("GSHEET_WEBAPP_URL", "").strip()
+    gsheet_webapp_key: str = os.getenv("GSHEET_WEBAPP_KEY", "cheirinbao-2026").strip()
     super_admin_emails: tuple[str, ...] = tuple(
         email.strip().lower()
         for email in os.getenv("SUPER_ADMIN_EMAILS", "gabriel.gf931@gmail.com").split(",")
