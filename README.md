@@ -69,6 +69,14 @@ pip install -r requirements.txt
 python worker.py
 ```
 
+## Importacao das bases locais para o Supabase
+
+Para sincronizar os perfis existentes do Rastreador IG (`perfis.csv`) e das Influenciadoras (`base_influenciadoras_referencia.csv`, `influenciadoras_ja_chamadas.csv`, `influenciadoras_sugeridas.json` e relatorios CSV) com o Supabase sem duplicar registros:
+
+```powershell
+python supabase/importar_dados_locais.py
+```
+
 ## Automacao sem abrir terminal (Windows)
 
 Voce nao precisa abrir nenhum terminal manualmente:

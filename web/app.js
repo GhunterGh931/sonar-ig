@@ -15,6 +15,8 @@ const titulos = {
 let sessaoAtual = null;
 let orgAtual = null;
 let listaOrgs = [];
+let cachePerfis = [];
+let cacheInflus = [];
 let ehSuperAdmin = false;
 let canalRealtime = null;
 let intervaloAtualizacao = null;
@@ -28,6 +30,8 @@ function selecionarAba(tabId) {
   });
   document.getElementById("titulo-pagina").textContent = titulos[tabId] || "Sonar IG";
 }
+
+window.selecionarAba = selecionarAba;
 
 document.querySelectorAll(".nav-btn").forEach((btn) => {
   btn.addEventListener("click", () => selecionarAba(btn.dataset.tab));
@@ -60,6 +64,7 @@ function aplicarVisibilidadeModulos(modulosAtivos) {
 
 function renderizarTabelaTarefas(lista) {
   const tbody = document.getElementById("tabela-tarefas");
+  document.getElementById("kpi-tarefas").textContent = String(lista.length);
   if (!lista.length) {
     tbody.innerHTML = '<tr><td colspan="5" class="muted">Nenhuma tarefa registrada ainda.</td></tr>';
     return;
@@ -78,43 +83,137 @@ function renderizarTabelaTarefas(lista) {
     .join("");
 }
 
-function renderizarPerfis(lista) {
+function renderizarPerfis() {
+  const busca = (document.getElementById("busca-perfis")?.value || "").trim().toLowerCase();
+  const filtro = document.getElementById("filtro-perfis")?.value || "todos";
+
+  const filtrados = cachePerfis.filter((p) => {
+    if (filtro === "ativos" && !p.monitorar) return false;
+    if (filtro === "pausados" && p.monitorar) return false;
+    if (busca) {
+      const alvo = `${p.username || ""} ${p.nome_marca || ""}`.toLowerCase();
+      if (!alvo.includes(busca)) return false;
+    }
+    return true;
+  });
+
+  document.getElementById("contador-perfis").textContent = String(filtrados.length);
+  document.getElementById("kpi-perfis").textContent = String(cachePerfis.length);
+
   const tbody = document.getElementById("tabela-perfis");
-  if (!lista.length) {
-    tbody.innerHTML = '<tr><td colspan="4" class="muted">Nenhum perfil cadastrado ainda.</td></tr>';
+  if (!filtrados.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted">Nenhum perfil encontrado com esse filtro.</td></tr>';
     return;
   }
-  tbody.innerHTML = lista
+  tbody.innerHTML = filtrados
+    .slice(0, 150)
     .map(
       (p) => `
       <tr>
-        <td>@${p.username}</td>
+        <td><a href="https://instagram.com/${p.username}" target="_blank" rel="noopener" style="color: var(--text);">@${p.username}</a></td>
         <td>${p.nome_marca || "-"}</td>
         <td>${p.tipo}</td>
-        <td>${p.monitorar ? "Sim" : "Nao"}</td>
+        <td><span class="badge ${p.monitorar ? "concluida" : "erro"}">${p.monitorar ? "Ativo" : "Pausado"}</span></td>
+        <td>
+          <button class="btn btn-secondary btn-sm" onclick="alternarPerfil(${p.id}, ${!p.monitorar})">
+            ${p.monitorar ? "Pausar" : "Ativar"}
+          </button>
+        </td>
       </tr>`
     )
     .join("");
 }
 
-function renderizarInfluenciadoras(lista) {
+function renderizarInfluenciadoras() {
+  const busca = (document.getElementById("busca-influs")?.value || "").trim().toLowerCase();
+  const filtro = document.getElementById("filtro-influs")?.value || "todos";
+
+  const filtradas = cacheInflus.filter((i) => {
+    if (filtro !== "todos" && i.status !== filtro) return false;
+    if (busca) {
+      const alvo = `${i.username || ""} ${i.nome || ""}`.toLowerCase();
+      if (!alvo.includes(busca)) return false;
+    }
+    return true;
+  });
+
+  document.getElementById("contador-influs").textContent = String(filtradas.length);
+  document.getElementById("kpi-influ-total").textContent = String(cacheInflus.length);
+  document.getElementById("kpi-influ-sugeridas").textContent = String(
+    cacheInflus.filter((i) => i.status === "sugerida").length
+  );
+
   const tbody = document.getElementById("tabela-influenciadoras");
-  if (!lista.length) {
-    tbody.innerHTML = '<tr><td colspan="4" class="muted">Nenhuma influenciadora registrada ainda.</td></tr>';
+  if (!filtradas.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted">Nenhuma influenciadora encontrada com esse filtro.</td></tr>';
     return;
   }
-  tbody.innerHTML = lista
+  tbody.innerHTML = filtradas
+    .slice(0, 150)
     .map(
       (i) => `
       <tr>
-        <td>@${i.username}</td>
-        <td>${i.seguidores ?? "-"}</td>
+        <td>
+          <strong>@${i.username}</strong>
+          ${i.nome ? `<div class="muted">${i.nome}</div>` : ""}
+          ${i.justificativa_ia ? `<div class="muted" style="max-width:320px;">${String(i.justificativa_ia).slice(0, 120)}</div>` : ""}
+        </td>
+        <td>${i.seguidores ? Number(i.seguidores).toLocaleString("pt-BR") : "-"}</td>
         <td>${i.nota_ia ?? "-"}</td>
         <td><span class="badge ${i.status}">${i.status}</span></td>
+        <td>
+          <div class="actions">
+            <a class="btn btn-secondary btn-sm" href="https://instagram.com/${i.username}" target="_blank" rel="noopener">IG</a>
+            <button class="btn btn-ok btn-sm" onclick="decidirInfluenciadora(${i.id}, 'aprovada')">Aprovar</button>
+            <button class="btn btn-danger btn-sm" onclick="decidirInfluenciadora(${i.id}, 'descartada')">Descartar</button>
+            ${i.convite_sugerido ? `<button class="btn btn-secondary btn-sm" onclick="copiarConvite(${i.id})">Convite</button>` : ""}
+          </div>
+        </td>
       </tr>`
     )
     .join("");
 }
+
+async function alternarPerfil(perfilId, monitorar) {
+  if (!orgAtual) return;
+  try {
+    await apiFetch(`/api/perfis/${orgAtual.id}/${perfilId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ monitorar }),
+    });
+    await carregarDadosOrganizacao();
+  } catch (err) {
+    alert(`Erro ao atualizar perfil: ${err.message}`);
+  }
+}
+
+async function decidirInfluenciadora(itemId, novoStatus) {
+  if (!orgAtual) return;
+  let motivo = null;
+  if (novoStatus === "descartada") {
+    motivo = prompt("Motivo do descarte (opcional, ajuda a treinar a IA):") || null;
+  }
+  try {
+    await apiFetch(`/api/influenciadoras/${orgAtual.id}/${itemId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: novoStatus, motivo_descarte: motivo }),
+    });
+    await carregarDadosOrganizacao();
+  } catch (err) {
+    alert(`Erro ao atualizar influenciadora: ${err.message}`);
+  }
+}
+
+function copiarConvite(itemId) {
+  const item = cacheInflus.find((x) => x.id === itemId);
+  if (!item?.convite_sugerido) return;
+  navigator.clipboard.writeText(item.convite_sugerido);
+  alert(`Convite de @${item.username} copiado!`);
+}
+
+window.alternarPerfil = alternarPerfil;
+window.decidirInfluenciadora = decidirInfluenciadora;
+window.copiarConvite = copiarConvite;
 
 async function carregarDadosOrganizacao() {
   if (!orgAtual) return;
@@ -124,9 +223,11 @@ async function carregarDadosOrganizacao() {
       apiFetch(`/api/perfis/${orgAtual.id}`),
       apiFetch(`/api/influenciadoras/${orgAtual.id}`),
     ]);
+    cachePerfis = perfis.perfis || [];
+    cacheInflus = influs.influenciadoras || [];
     renderizarTabelaTarefas(fila.tarefas || []);
-    renderizarPerfis(perfis.perfis || []);
-    renderizarInfluenciadoras(influs.influenciadoras || []);
+    renderizarPerfis();
+    renderizarInfluenciadoras();
 
     const dot = document.getElementById("status-worker-dot");
     const texto = document.getElementById("status-worker-texto");
@@ -136,7 +237,7 @@ async function carregarDadosOrganizacao() {
       texto.textContent = `Worker ${workerAtivo.nome_maquina}: ${workerAtivo.status}`;
     } else {
       dot.classList.add("offline");
-      texto.textContent = "Backend conectado (aguardando Worker)";
+      texto.textContent = "Backend online (aguardando Worker)";
     }
   } catch (err) {
     document.getElementById("status-worker-texto").textContent = `Erro API: ${err.message}`;
@@ -221,7 +322,7 @@ async function inicializarAppLogado(sessao) {
     if (intervaloAtualizacao) clearInterval(intervaloAtualizacao);
     intervaloAtualizacao = setInterval(() => {
       if (sessaoAtual && orgAtual) carregarDadosOrganizacao();
-    }, 5000);
+    }, 8000);
   } catch (err) {
     document.getElementById("status-worker-texto").textContent = "Conectando ao servidor...";
     setTimeout(() => {
@@ -231,6 +332,27 @@ async function inicializarAppLogado(sessao) {
     }, 2000);
   }
 }
+
+async function enfileirarTarefa(modulo, tipoTarefa, parametros = {}) {
+  const targetOrgId =
+    orgAtual?.id === "todas" ? listaOrgs[0]?.id : orgAtual?.id;
+  if (!targetOrgId) {
+    alert("Crie sua agencia primeiro.");
+    return;
+  }
+  try {
+    await apiFetch("/api/tarefas", {
+      method: "POST",
+      body: JSON.stringify({ org_id: targetOrgId, modulo, tipo_tarefa: tipoTarefa, parametros }),
+    });
+    await carregarDadosOrganizacao();
+    selecionarAba("workers");
+  } catch (err) {
+    alert(`Erro ao criar tarefa: ${err.message}`);
+  }
+}
+
+window.enfileirarTarefa = enfileirarTarefa;
 
 document.getElementById("seletor-org").addEventListener("change", async (e) => {
   const valor = e.target.value;
@@ -249,26 +371,47 @@ document.getElementById("seletor-org").addEventListener("change", async (e) => {
   await carregarDadosOrganizacao();
 });
 
-async function enfileirarTarefa(modulo, tipoTarefa) {
-  const targetOrgId =
-    orgAtual?.id === "todas" ? listaOrgs[0]?.id : orgAtual?.id;
-  if (!targetOrgId) {
-    alert("Crie sua agencia primeiro.");
+document.getElementById("busca-perfis").addEventListener("input", renderizarPerfis);
+document.getElementById("filtro-perfis").addEventListener("change", renderizarPerfis);
+document.getElementById("busca-influs").addEventListener("input", renderizarInfluenciadoras);
+document.getElementById("filtro-influs").addEventListener("change", renderizarInfluenciadoras);
+
+document.getElementById("form-busca-custom").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await enfileirarTarefa("influenciadoras", "busca_personalizada", {
+    modo: document.getElementById("influ-modo").value,
+    quantidade: Number(document.getElementById("influ-qtd").value || 10),
+    max_perfis: Number(document.getElementById("influ-max").value || 10),
+    sem_ia: document.getElementById("influ-sem-ia").checked,
+    ignorar_horario: document.getElementById("influ-ignorar-horario").checked,
+  });
+});
+
+document.getElementById("form-avaliar-lista").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const lista = document.getElementById("influ-lista-arrobas").value.trim();
+  if (!lista) {
+    alert("Cole pelo menos um @ ou link.");
     return;
   }
-  try {
-    await apiFetch("/api/tarefas", {
-      method: "POST",
-      body: JSON.stringify({ org_id: targetOrgId, modulo, tipo_tarefa: tipoTarefa, parametros: {} }),
-    });
-    await carregarDadosOrganizacao();
-    selecionarAba("workers");
-  } catch (err) {
-    alert(`Erro ao criar tarefa: ${err.message}`);
-  }
-}
+  await enfileirarTarefa("influenciadoras", "avaliar_candidatas", {
+    lista,
+    ignorar_horario: document.getElementById("influ-lista-horario").checked,
+  });
+});
 
-window.enfileirarTarefa = enfileirarTarefa;
+document.getElementById("form-ensinar-ia").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const boas = document.getElementById("ia-boas").value.trim();
+  const ruins = document.getElementById("ia-ruins").value.trim();
+  const obs = document.getElementById("ia-obs").value.trim();
+  const melhoria = document.getElementById("ia-melhoria").value.trim();
+  if (!boas && !ruins && !melhoria) {
+    alert("Informe pelo menos uma referencia boa, ruim ou regra nova.");
+    return;
+  }
+  await enfileirarTarefa("influenciadoras", "ensinar_referencias", { boas, ruins, obs, melhoria });
+});
 
 document.getElementById("form-auth").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -310,7 +453,7 @@ async function carregarAdminOrgs() {
           <td>${(o.modulos_ativos || []).join(", ")}</td>
           <td><span class="badge ${o.ativo ? "concluida" : "erro"}">${o.ativo ? "Ativa" : "Bloqueada"}</span></td>
           <td>
-            <button class="btn btn-secondary" onclick="alternarStatusOrg('${o.id}', ${!o.ativo})">
+            <button class="btn btn-secondary btn-sm" onclick="alternarStatusOrg('${o.id}', ${!o.ativo})">
               ${o.ativo ? "Bloquear" : "Reativar"}
             </button>
           </td>
@@ -400,13 +543,15 @@ document.getElementById("form-criar-org").addEventListener("submit", async (e) =
 
 document.getElementById("form-add-perfil").addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!orgAtual) return;
+  const targetOrgId = orgAtual?.id === "todas" ? listaOrgs[0]?.id : orgAtual?.id;
+  if (!targetOrgId) return;
   const username = document.getElementById("input-perfil-user").value.trim();
   const nomeMarca = document.getElementById("input-perfil-marca").value.trim();
+  const tipo = document.getElementById("input-perfil-tipo").value;
   try {
-    await apiFetch(`/api/perfis/${orgAtual.id}`, {
+    await apiFetch(`/api/perfis/${targetOrgId}`, {
       method: "POST",
-      body: JSON.stringify({ username, nome_marca: nomeMarca || null, tipo: "marca" }),
+      body: JSON.stringify({ username, nome_marca: nomeMarca || null, tipo }),
     });
     document.getElementById("input-perfil-user").value = "";
     document.getElementById("input-perfil-marca").value = "";

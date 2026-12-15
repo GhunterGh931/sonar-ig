@@ -8,7 +8,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
-  <!-- Tela de Login (Supabase Auth) -->
+  <!-- Tela de Login (Supabase Auth, cadastro publico bloqueado) -->
   <div id="tela-auth" class="auth-screen">
     <div class="auth-card">
       <div class="brand">
@@ -29,7 +29,7 @@
         <div class="actions">
           <button type="submit" class="btn" id="btn-entrar">Entrar</button>
         </div>
-        <p class="muted">Acesso restrito. Novos usuarios sao liberados apenas pelo administrador.</p>
+        <p class="muted">Acesso restrito. Novos usuarios sao liberados apenas pelo gerente.</p>
         <p id="auth-feedback" class="muted"></p>
       </form>
     </div>
@@ -74,7 +74,7 @@
         </div>
       </header>
 
-      <!-- Banner de primeiro acesso (cria a organizacao com 1 clique) -->
+      <!-- Banner de primeiro acesso -->
       <section id="card-criar-org" class="card hidden">
         <h2>Primeiro acesso: crie sua organizacao</h2>
         <p class="muted">Sua conta ainda nao esta ligada a uma organizacao. Crie a sua agora para liberar os modulos.</p>
@@ -84,36 +84,100 @@
         </form>
       </section>
 
+      <!-- ABA: VISAO GERAL -->
       <section id="tab-visao-geral" class="tab-content">
+        <div class="stats-grid">
+          <div class="stat-card">
+            <span class="muted">Perfis no Rastreador IG</span>
+            <strong id="kpi-perfis">0</strong>
+          </div>
+          <div class="stat-card">
+            <span class="muted">Base de Influenciadoras</span>
+            <strong id="kpi-influ-total">0</strong>
+          </div>
+          <div class="stat-card">
+            <span class="muted">Influenciadoras Sugeridas</span>
+            <strong id="kpi-influ-sugeridas">0</strong>
+          </div>
+          <div class="stat-card">
+            <span class="muted">Tarefas na Fila</span>
+            <strong id="kpi-tarefas">0</strong>
+          </div>
+        </div>
+
         <div class="grid">
           <div class="card" data-modulo-card="rastreador">
             <h3>Modulo Rastreador IG</h3>
-            <p class="muted">Monitoramento de perfis via API oficial da Meta, OCR, classificacao com IA e envio para aprovacao.</p>
+            <p class="muted">Monitoramento de perfis via API oficial da Meta, Carrosseis X NEWS e Panorama dos alunos.</p>
             <div class="actions">
-              <button class="btn" onclick="enfileirarTarefa('rastreador', 'rodada_completa')">Iniciar Rodada</button>
-              <button class="btn btn-secondary" onclick="enfileirarTarefa('rastreador', 'teste_5_perfis')">Teste 5 Perfis</button>
+              <button class="btn" onclick="enfileirarTarefa('rastreador', 'rodada_completa')">Rodar agora</button>
+              <button class="btn btn-secondary" onclick="enfileirarTarefa('rastreador', 'rodada_fds')">Com fim de semana (74h)</button>
+              <button class="btn btn-secondary" onclick="enfileirarTarefa('rastreador', 'teste_5_perfis')">Teste 5 perfis</button>
+              <button class="btn btn-secondary" onclick="selecionarAba('rastreador')">Ver todas as funcoes</button>
             </div>
           </div>
 
           <div class="card" data-modulo-card="influenciadoras">
             <h3>Modulo Influenciadoras</h3>
-            <p class="muted">Descoberta hibrida (API + navegador seguro), pontuacao por IA e aprendizado continuo por feedback.</p>
+            <p class="muted">Busca hibrida (API + navegador seguro), avaliacao de lista, aprovacao visual e treino de IA.</p>
             <div class="actions">
-              <button class="btn" onclick="enfileirarTarefa('influenciadoras', 'busca_hibrida')">Buscar Hibrido</button>
-              <button class="btn btn-secondary" onclick="enfileirarTarefa('influenciadoras', 'treinar_padrao')">Atualizar Padrao IA</button>
+              <button class="btn" onclick="enfileirarTarefa('influenciadoras', 'busca_hibrida')">Buscar novas (10)</button>
+              <button class="btn btn-secondary" onclick="enfileirarTarefa('influenciadoras', 'treinar_padrao')">Atualizar padrao IA</button>
+              <button class="btn btn-secondary" onclick="selecionarAba('influenciadoras')">Ver todas as funcoes</button>
             </div>
           </div>
         </div>
       </section>
 
+      <!-- ABA: RASTREADOR IG (TODAS AS FUNCOES DO APP DO PC) -->
       <section id="tab-rastreador" class="tab-content hidden">
+        <div class="grid">
+          <div class="card">
+            <h3>Rastreador de Posts</h3>
+            <p class="muted">Consulta posts recentes dos perfis monitorados e cria cards de resultado/depoimento no Trello.</p>
+            <div class="actions">
+              <button class="btn" onclick="enfileirarTarefa('rastreador', 'rodada_completa')">Rodar agora</button>
+              <button class="btn btn-secondary" onclick="enfileirarTarefa('rastreador', 'rodada_fds')">Com fim de semana (74h)</button>
+              <button class="btn btn-secondary" onclick="enfileirarTarefa('rastreador', 'teste_5_perfis')">Teste rapido (5 perfis)</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Carrosseis X NEWS e Panorama</h3>
+            <p class="muted">Processa cards aprovados no Trello, analisa comentarios de ajuste e gera o Panorama mensal.</p>
+            <div class="actions">
+              <button class="btn" onclick="enfileirarTarefa('rastreador', 'carrossel_aprovados')">Fazer carrosseis aprovados</button>
+              <button class="btn btn-secondary" onclick="enfileirarTarefa('rastreador', 'analisar_ajustes')">Analisar ajustes</button>
+              <button class="btn btn-secondary" onclick="enfileirarTarefa('rastreador', 'panorama_alunos')">Panorama dos alunos</button>
+              <a class="btn btn-secondary" href="https://trello.com/b/ousmbDNb/time-marketing-xfranchise" target="_blank" rel="noopener">Abrir Trello</a>
+            </div>
+          </div>
+        </div>
+
         <div class="card">
-          <h2>Rastreador IG: Perfis Monitorados</h2>
+          <div class="topbar">
+            <h2>Perfis Monitorados (<span id="contador-perfis">0</span>)</h2>
+            <div class="inline-form">
+              <input id="busca-perfis" type="text" placeholder="Buscar @ ou marca..." />
+              <select id="filtro-perfis">
+                <option value="todos">Todos</option>
+                <option value="ativos">Ativos</option>
+                <option value="pausados">Pausados</option>
+              </select>
+            </div>
+          </div>
+
           <form id="form-add-perfil" class="inline-form">
             <input id="input-perfil-user" type="text" placeholder="@perfil" required />
             <input id="input-perfil-marca" type="text" placeholder="Nome da marca (opcional)" />
+            <select id="input-perfil-tipo">
+              <option value="marca">Marca</option>
+              <option value="dono">Dono</option>
+              <option value="concorrente">Concorrente</option>
+            </select>
             <button type="submit" class="btn">Adicionar perfil</button>
           </form>
+
           <div class="table-wrap">
             <table>
               <thead>
@@ -121,41 +185,107 @@
                   <th>@Username</th>
                   <th>Marca</th>
                   <th>Tipo</th>
-                  <th>Ativo</th>
+                  <th>Status</th>
+                  <th>Acao</th>
                 </tr>
               </thead>
               <tbody id="tabela-perfis">
-                <tr><td colspan="4" class="muted">Nenhum perfil cadastrado ainda.</td></tr>
+                <tr><td colspan="5" class="muted">Carregando perfis...</td></tr>
               </tbody>
             </table>
           </div>
         </div>
       </section>
 
+      <!-- ABA: INFLUENCIADORAS (TODAS AS FUNCOES DO APP DO PC) -->
       <section id="tab-influenciadoras" class="tab-content hidden">
-        <div class="card">
-          <h2>Influenciadoras</h2>
-          <div class="actions">
-            <button class="btn" onclick="enfileirarTarefa('influenciadoras', 'busca_hibrida')">Disparar Busca Hibrida no Worker</button>
+        <div class="grid">
+          <div class="card">
+            <h3>Busca Personalizada</h3>
+            <form id="form-busca-custom" class="form-stack">
+              <div class="inline-form">
+                <select id="influ-modo">
+                  <option value="hibrido">Modo: Hibrido (recomendado)</option>
+                  <option value="api">Modo: So API oficial</option>
+                  <option value="navegador">Modo: So navegador seguro</option>
+                </select>
+                <input id="influ-qtd" type="number" min="1" max="50" value="10" title="Meta de aprovadas" placeholder="Meta (10)" />
+                <input id="influ-max" type="number" min="1" max="50" value="10" title="Teto de perfis lidos" placeholder="Teto (10)" />
+              </div>
+              <div class="actions">
+                <label class="check-label"><input type="checkbox" id="influ-sem-ia" /> Sem IA local (mais rapido)</label>
+                <label class="check-label"><input type="checkbox" id="influ-ignorar-horario" /> Ignorar horario (9h as 18h)</label>
+              </div>
+              <div class="actions">
+                <button type="submit" class="btn">Iniciar busca</button>
+                <button type="button" class="btn btn-secondary" onclick="enfileirarTarefa('influenciadoras', 'enviar_gsheet')">Enviar aprovadas para Planilha Google</button>
+              </div>
+            </form>
           </div>
+
+          <div class="card">
+            <h3>Avaliar Lista de @</h3>
+            <form id="form-avaliar-lista" class="form-stack">
+              <textarea id="influ-lista-arrobas" rows="4" placeholder="Cole os @ ou links do Instagram (um por linha)"></textarea>
+              <div class="actions">
+                <label class="check-label"><input type="checkbox" id="influ-lista-horario" /> Ignorar horario</label>
+                <button type="submit" class="btn">Avaliar lista</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>Ensinar a IA e Referencias</h3>
+            <form id="form-ensinar-ia" class="form-stack">
+              <input id="ia-boas" type="text" placeholder="Referencias BOAS (ex.: @perfil1, @perfil2)" />
+              <input id="ia-ruins" type="text" placeholder="Para EVITAR (ex.: @perfil3)" />
+              <input id="ia-obs" type="text" placeholder="Por que? (opcional)" />
+              <input id="ia-melhoria" type="text" placeholder="Regra nova para a IA (opcional)" />
+              <div class="actions">
+                <button type="submit" class="btn">Ensinar referencias</button>
+                <button type="button" class="btn btn-secondary" onclick="enfileirarTarefa('influenciadoras', 'treinar_planilha')">Treinar com planilha</button>
+                <button type="button" class="btn btn-secondary" onclick="enfileirarTarefa('influenciadoras', 'treinar_padrao')">Atualizar padrao</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="topbar">
+            <h2>Base e Aprovacao de Influenciadoras (<span id="contador-influs">0</span>)</h2>
+            <div class="inline-form">
+              <input id="busca-influs" type="text" placeholder="Buscar @ ou nome..." />
+              <select id="filtro-influs">
+                <option value="todos">Todos os status</option>
+                <option value="sugerida">Sugeridas (para aprovar)</option>
+                <option value="aprovada">Aprovadas</option>
+                <option value="convidada">Ja convidadas</option>
+                <option value="visitou">Referencia / Visitou</option>
+                <option value="descartada">Descartadas</option>
+              </select>
+            </div>
+          </div>
+
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>@Username</th>
+                  <th>Perfil</th>
                   <th>Seguidores</th>
                   <th>Nota IA</th>
                   <th>Status</th>
+                  <th>Acoes</th>
                 </tr>
               </thead>
               <tbody id="tabela-influenciadoras">
-                <tr><td colspan="4" class="muted">Nenhuma influenciadora registrada ainda.</td></tr>
+                <tr><td colspan="5" class="muted">Carregando influenciadoras...</td></tr>
               </tbody>
             </table>
           </div>
         </div>
       </section>
 
+      <!-- ABA: WORKERS E FILA -->
       <section id="tab-workers" class="tab-content hidden">
         <div class="card">
           <h2>Fila de Tarefas e Workers (tempo real)</h2>
@@ -179,6 +309,7 @@
         </div>
       </section>
 
+      <!-- ABA: ADMINISTRACAO (EXCLUSIVA GERENTE GERAL) -->
       <section id="tab-admin" class="tab-content hidden">
         <div class="grid">
           <div class="card">

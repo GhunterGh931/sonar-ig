@@ -55,6 +55,10 @@ class CriarPerfilRequest(BaseModel):
     tipo: str = Field(default="marca", pattern="^(marca|dono|concorrente)$")
 
 
+class AtualizarPerfilRequest(BaseModel):
+    monitorar: bool
+
+
 class AtualizarInfluenciadoraRequest(BaseModel):
     status: str = Field(pattern="^(sugerida|aprovada|descartada|convidada|visitou)$")
     motivo_descarte: str | None = None
@@ -373,8 +377,24 @@ def listar_perfis(
     q = sb.table("perfis_monitorados").select("*")
     if org_id != "todas":
         q = q.eq("org_id", org_id)
-    res = q.order("criado_em", desc=True).limit(200).execute()
+    res = q.order("username", desc=False).limit(500).execute()
     return {"perfis": res.data or []}
+
+
+@app.patch("/api/perfis/{org_id}/{perfil_id}")
+def atualizar_perfil(
+    org_id: str,
+    perfil_id: int,
+    body: AtualizarPerfilRequest,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    _garantir_membro(sb, org_id, usuario)
+    q = sb.table("perfis_monitorados").update({"monitorar": body.monitorar}).eq("id", perfil_id)
+    if org_id != "todas":
+        q = q.eq("org_id", org_id)
+    res = q.execute()
+    return {"perfil": (res.data or [{}])[0]}
 
 
 @app.post("/api/perfis/{org_id}", status_code=status.HTTP_201_CREATED)
@@ -418,7 +438,7 @@ def listar_influenciadoras(
     q = sb.table("influenciadoras").select("*")
     if org_id != "todas":
         q = q.eq("org_id", org_id)
-    res = q.order("criado_em", desc=True).limit(200).execute()
+    res = q.order("nota_ia", desc=True, nullsfirst=False).limit(700).execute()
     return {"influenciadoras": res.data or []}
 
 

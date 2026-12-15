@@ -137,6 +137,8 @@ def executar_tarefa(
     _registrar_log_interno(f"Iniciando tarefa #{tarefa.get('id')} ({modulo} / {tipo})")
 
     try:
+        parametros = tarefa.get("parametros") or {}
+
         if modulo == "rastreador":
             pasta = Path(DIR_RASTREADOR) if DIR_RASTREADOR else None
             if not pasta or not (pasta / "rastreador.py").exists():
@@ -145,19 +147,31 @@ def executar_tarefa(
                     "Modulo de monitoramento indisponivel neste servidor.",
                     {},
                 )
-            cmd = [python_exec, "rastreador.py", "--agendado"]
-            if tipo == "teste_5_perfis":
-                cmd.extend(["--teste", "5"])
-            codigo = _rodar_processo(cmd, pasta)
+            if tipo == "rodada_fds":
+                cmd = [python_exec, "rastreador.py", "--agendado", "--fim-de-semana"]
+                ok_msg = "Rodada com fim de semana (74h) concluida com sucesso."
+            elif tipo == "teste_5_perfis":
+                cmd = [python_exec, "rastreador.py", "--agendado", "--teste", "5"]
+                ok_msg = "Teste rapido (5 perfis) concluido com sucesso."
+            elif tipo == "carrossel_aprovados":
+                cmd = [python_exec, "vigiar_aprovados.py"]
+                ok_msg = "Processamento de carrosseis aprovados concluido."
+            elif tipo == "analisar_ajustes":
+                cmd = [python_exec, "vigiar_aprovados.py", "--so-ajustes"]
+                ok_msg = "Analise de comentarios de ajuste concluida."
+            elif tipo == "panorama_alunos":
+                cmd = [python_exec, "panorama_alunos.py"]
+                ok_msg = "Panorama dos alunos concluido com sucesso."
+            else:
+                cmd = [python_exec, "rastreador.py", "--agendado"]
+                ok_msg = "Rodada completa de monitoramento concluida com sucesso."
+
+            codigo = _rodar_processo(cmd, pasta, timeout_seg=7200 if tipo == "panorama_alunos" else 1800)
             if codigo == 0:
-                return (
-                    "concluida",
-                    "Rodada de monitoramento concluida com sucesso.",
-                    {"modulo": modulo, "tipo": tipo},
-                )
+                return ("concluida", ok_msg, {"modulo": modulo, "tipo": tipo})
             return (
                 "erro",
-                "A rodada de monitoramento foi interrompida antes do fim.",
+                "A operacao de monitoramento foi interrompida antes do fim.",
                 {"modulo": modulo, "tipo": tipo},
             )
 
@@ -171,6 +185,65 @@ def executar_tarefa(
                 )
             if tipo == "treinar_padrao":
                 cmd = [python_exec, "buscar_influenciadoras.py", "--sem-pausa", "--apenas-aprender"]
+                ok_msg = "Padrao de IA atualizado com sucesso."
+            elif tipo == "treinar_planilha":
+                cmd = [python_exec, "agente_aprendiz.py", "--sincronizar-planilha"]
+                ok_msg = "Treinamento com a planilha sincronizado com sucesso."
+            elif tipo == "enviar_gsheet":
+                cmd = [python_exec, "google_sheets_sync.py", "--enviar-hoje"]
+                ok_msg = "Perfis aprovados de hoje enviados para a planilha."
+            elif tipo == "ensinar_referencias":
+                cmd = [python_exec, "agente_aprendiz.py"]
+                boas = [x.strip() for x in str(parametros.get("boas") or "").replace(",", "\n").splitlines() if x.strip()]
+                ruins = [x.strip() for x in str(parametros.get("ruins") or "").replace(",", "\n").splitlines() if x.strip()]
+                if boas:
+                    cmd.extend(["--boa", *boas])
+                if ruins:
+                    cmd.extend(["--ruim", *ruins])
+                if (parametros.get("obs") or "").strip():
+                    cmd.extend(["--obs", str(parametros["obs"]).strip()])
+                if (parametros.get("melhoria") or "").strip():
+                    cmd.extend(["--melhoria", str(parametros["melhoria"]).strip()])
+                ok_msg = "Referencias e regras ensinadas a IA com sucesso."
+            elif tipo == "avaliar_candidatas":
+                linhas = [x.strip() for x in str(parametros.get("lista") or "").splitlines() if x.strip()]
+                (pasta / "candidatas.txt").write_text("\n".join(linhas) + "\n", encoding="utf-8")
+                cmd = [
+                    python_exec,
+                    "buscar_influenciadoras.py",
+                    "--sem-pausa",
+                    "--modo",
+                    "hibrido",
+                    "--por-hora",
+                    "10",
+                    "--candidatas",
+                    "candidatas.txt",
+                ]
+                if parametros.get("ignorar_horario"):
+                    cmd.append("--ignorar-horario")
+                ok_msg = "Avaliacao da lista de candidatas concluida."
+            elif tipo == "busca_personalizada":
+                modo = parametros.get("modo") or "hibrido"
+                qtd = str(int(parametros.get("quantidade") or 10))
+                max_p = str(int(parametros.get("max_perfis") or 10))
+                cmd = [
+                    python_exec,
+                    "buscar_influenciadoras.py",
+                    "--sem-pausa",
+                    "--modo",
+                    modo,
+                    "--quantidade",
+                    qtd,
+                    "--por-hora",
+                    "10",
+                    "--max-perfis",
+                    max_p,
+                ]
+                if parametros.get("sem_ia"):
+                    cmd.append("--sem-ia")
+                if parametros.get("ignorar_horario"):
+                    cmd.append("--ignorar-horario")
+                ok_msg = "Busca personalizada concluida com sucesso."
             else:
                 cmd = [
                     python_exec,
@@ -183,18 +256,16 @@ def executar_tarefa(
                     "--quantidade",
                     "10",
                 ]
+                ok_msg = "Busca hibrida concluida com sucesso."
+
             codigo = _rodar_processo(cmd, pasta)
             salvos = _sincronizar_influenciadoras(client, org_id, pasta) if org_id else 0
             if codigo == 0:
-                resumo = (
-                    f"Busca concluida com sucesso ({salvos} perfis sincronizados)."
-                    if salvos
-                    else "Operacao de influenciadoras concluida com sucesso."
-                )
+                resumo = f"{ok_msg} ({salvos} perfis sincronizados)." if salvos else ok_msg
                 return ("concluida", resumo, {"modulo": modulo, "tipo": tipo, "salvos": salvos})
             return (
                 "erro",
-                "A busca de influenciadoras foi pausada ou interrompida.",
+                "A operacao de influenciadoras foi pausada ou interrompida.",
                 {"modulo": modulo, "tipo": tipo, "salvos": salvos},
             )
 
