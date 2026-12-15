@@ -79,13 +79,12 @@ Voce nao precisa abrir nenhum terminal manualmente:
 
 Quando o Backend e o Painel Web forem publicados na nuvem, o servico local passa a rodar apenas o **Worker** (e ja detecta automaticamente o executavel compilado `worker\dist\SonarIG-Worker.exe` se existir).
 
-## Controle de acesso (Super Admin)
+## Controle de acesso (Gerente Geral / Super Admin)
 
 - O cadastro publico na tela de login e desativado (apenas usuarios liberados entram).
-- Os e-mails listados em `SUPER_ADMIN_EMAILS` no backend veem a aba exclusiva **Administracao** no painel web, onde podem:
-  - Criar novas agencias/clientes definindo plano e modulos liberados (`rastreador`, `influenciadoras` ou ambos).
-  - Criar usuarios ja confirmados e vincular diretamente a uma agencia especifica (`membro`, `admin` ou `dono`).
-  - Bloquear ou reativar o acesso de qualquer agencia com 1 clique.
+- Os e-mails listados em `SUPER_ADMIN_EMAILS` no backend entram como **Gerente Geral**, com:
+  - Seletor no menu lateral para alternar entre **Todas as agencias (todos os leads, perfis e tarefas juntos)** ou filtrar uma agencia especifica.
+  - Aba exclusiva **Administracao** para criar novas agencias/clientes (plano e modulos), adicionar usuarios ja vinculados a cada agencia (`membro`, `admin` ou `dono`) e bloquear ou reativar acessos com 1 clique.
 
 ## Deploy 100% online na nuvem
 

@@ -104,12 +104,42 @@ def _exigir_super_admin(usuario: dict[str, Any]) -> None:
         )
 
 
-def _garantir_membro(sb: Any, org_id: str, user_id: str) -> dict[str, Any]:
+def _garantir_membro(
+    sb: Any, org_id: str, usuario: dict[str, Any]
+) -> dict[str, Any]:
+    if _eh_super_admin(usuario):
+        if org_id == "todas":
+            return {
+                "org_id": "todas",
+                "papel": "gerente",
+                "organizacoes": {
+                    "id": "todas",
+                    "nome": "Todas as agencias",
+                    "plano": "agencia",
+                    "modulos_ativos": ["rastreador", "influenciadoras"],
+                    "ativo": True,
+                },
+            }
+        org_res = (
+            sb.table("organizacoes")
+            .select("id, nome, plano, modulos_ativos, ativo")
+            .eq("id", org_id)
+            .limit(1)
+            .execute()
+        )
+        org = (org_res.data or [None])[0]
+        if not org:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Organizacao nao encontrada.",
+            )
+        return {"org_id": org_id, "papel": "gerente", "organizacoes": org}
+
     membro = (
         sb.table("membros_organizacao")
         .select("org_id, papel, organizacoes(id, nome, plano, modulos_ativos, ativo)")
         .eq("org_id", org_id)
-        .eq("user_id", user_id)
+        .eq("user_id", usuario["id"])
         .limit(1)
         .execute()
     )
@@ -135,20 +165,35 @@ def health() -> dict[str, Any]:
 @app.get("/api/me")
 def me(usuario: dict[str, Any] = Depends(exigir_usuario_autenticado)) -> dict[str, Any]:
     sb = get_supabase()
-    membros = (
-        sb.table("membros_organizacao")
-        .select("papel, organizacoes(id, nome, slug, plano, modulos_ativos, ativo)")
-        .eq("user_id", usuario["id"])
-        .execute()
-    )
+    super_admin = _eh_super_admin(usuario)
     organizacoes = []
-    for item in membros.data or []:
-        org = item.get("organizacoes")
-        if org and org.get("ativo"):
-            organizacoes.append({**org, "papel": item.get("papel")})
+
+    if super_admin:
+        todas = (
+            sb.table("organizacoes")
+            .select("id, nome, slug, plano, modulos_ativos, ativo")
+            .order("criado_em", desc=True)
+            .execute()
+        )
+        for org in todas.data or []:
+            if org.get("ativo"):
+                organizacoes.append({**org, "papel": "gerente"})
+    else:
+        membros = (
+            sb.table("membros_organizacao")
+            .select("papel, organizacoes(id, nome, slug, plano, modulos_ativos, ativo)")
+            .eq("user_id", usuario["id"])
+            .execute()
+        )
+        for item in membros.data or []:
+            org = item.get("organizacoes")
+            if org and org.get("ativo"):
+                organizacoes.append({**org, "papel": item.get("papel")})
+
     return {
         "usuario": usuario,
-        "super_admin": _eh_super_admin(usuario),
+        "super_admin": super_admin,
+        "papel_global": "gerente" if super_admin else "usuario",
         "organizacoes": organizacoes,
     }
 
@@ -266,7 +311,12 @@ def criar_tarefa(
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    membro = _garantir_membro(sb, body.org_id, usuario["id"])
+    if body.org_id == "todas":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Selecione uma agencia especifica no menu para disparar uma tarefa.",
+        )
+    membro = _garantir_membro(sb, body.org_id, usuario)
     org = membro.get("organizacoes") or {}
     if not org.get("ativo") or body.modulo not in (org.get("modulos_ativos") or []):
         raise HTTPException(
@@ -297,16 +347,12 @@ def listar_tarefas(
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario["id"])
+    _garantir_membro(sb, org_id, usuario)
 
-    tarefas = (
-        sb.table("fila_tarefas")
-        .select("*")
-        .eq("org_id", org_id)
-        .order("criado_em", desc=True)
-        .limit(30)
-        .execute()
-    )
+    q_tarefas = sb.table("fila_tarefas").select("*")
+    if org_id != "todas":
+        q_tarefas = q_tarefas.eq("org_id", org_id)
+    tarefas = q_tarefas.order("criado_em", desc=True).limit(50).execute()
     workers = (
         sb.table("workers_status")
         .select("*")
@@ -323,15 +369,11 @@ def listar_perfis(
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario["id"])
-    res = (
-        sb.table("perfis_monitorados")
-        .select("*")
-        .eq("org_id", org_id)
-        .order("criado_em", desc=True)
-        .limit(200)
-        .execute()
-    )
+    _garantir_membro(sb, org_id, usuario)
+    q = sb.table("perfis_monitorados").select("*")
+    if org_id != "todas":
+        q = q.eq("org_id", org_id)
+    res = q.order("criado_em", desc=True).limit(200).execute()
     return {"perfis": res.data or []}
 
 
@@ -342,7 +384,12 @@ def adicionar_perfil(
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario["id"])
+    if org_id == "todas":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Selecione uma agencia especifica no menu para adicionar perfil.",
+        )
+    _garantir_membro(sb, org_id, usuario)
     username = body.username.strip().lstrip("@").lower()
     res = (
         sb.table("perfis_monitorados")
@@ -367,15 +414,11 @@ def listar_influenciadoras(
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario["id"])
-    res = (
-        sb.table("influenciadoras")
-        .select("*")
-        .eq("org_id", org_id)
-        .order("criado_em", desc=True)
-        .limit(100)
-        .execute()
-    )
+    _garantir_membro(sb, org_id, usuario)
+    q = sb.table("influenciadoras").select("*")
+    if org_id != "todas":
+        q = q.eq("org_id", org_id)
+    res = q.order("criado_em", desc=True).limit(200).execute()
     return {"influenciadoras": res.data or []}
 
 
@@ -387,20 +430,17 @@ def atualizar_influenciadora(
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario["id"])
-    res = (
-        sb.table("influenciadoras")
-        .update(
-            {
-                "status": body.status,
-                "motivo_descarte": body.motivo_descarte,
-                "atualizado_em": datetime.now(timezone.utc).isoformat(),
-            }
-        )
-        .eq("id", item_id)
-        .eq("org_id", org_id)
-        .execute()
-    )
+    _garantir_membro(sb, org_id, usuario)
+    q = sb.table("influenciadoras").update(
+        {
+            "status": body.status,
+            "motivo_descarte": body.motivo_descarte,
+            "atualizado_em": datetime.now(timezone.utc).isoformat(),
+        }
+    ).eq("id", item_id)
+    if org_id != "todas":
+        q = q.eq("org_id", org_id)
+    res = q.execute()
     return {"influenciadora": (res.data or [{}])[0]}
 
 

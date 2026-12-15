@@ -14,6 +14,7 @@ const titulos = {
 
 let sessaoAtual = null;
 let orgAtual = null;
+let listaOrgs = [];
 let ehSuperAdmin = false;
 let canalRealtime = null;
 let intervaloAtualizacao = null;
@@ -148,13 +149,14 @@ function iniciarRealtime() {
   }
   if (!orgAtual) return;
 
+  const filtroTarefa =
+    orgAtual.id === "todas"
+      ? { event: "*", schema: "public", table: "fila_tarefas" }
+      : { event: "*", schema: "public", table: "fila_tarefas", filter: `org_id=eq.${orgAtual.id}` };
+
   canalRealtime = sb
     .channel(`sonar-org-${orgAtual.id}`)
-    .on(
-      "postgres_changes",
-      { event: "*", schema: "public", table: "fila_tarefas", filter: `org_id=eq.${orgAtual.id}` },
-      () => carregarDadosOrganizacao()
-    )
+    .on("postgres_changes", filtroTarefa, () => carregarDadosOrganizacao())
     .on(
       "postgres_changes",
       { event: "*", schema: "public", table: "workers_status" },
@@ -172,25 +174,47 @@ async function inicializarAppLogado(sessao) {
   try {
     const me = await apiFetch("/api/me");
     ehSuperAdmin = Boolean(me.super_admin);
+    listaOrgs = me.organizacoes || [];
     document.getElementById("nav-admin").classList.toggle("hidden", !ehSuperAdmin);
     if (ehSuperAdmin) {
+      document.getElementById("usuario-atual").textContent = `Gerente Geral: ${sessao.user.email}`;
       carregarAdminOrgs();
     }
 
-    const orgs = me.organizacoes || [];
-    if (!orgs.length) {
+    if (!listaOrgs.length) {
       orgAtual = null;
+      document.getElementById("wrap-seletor-org").classList.add("hidden");
       document.getElementById("org-atual").textContent = "Organizacao: nenhuma";
       document.getElementById("card-criar-org").classList.toggle("hidden", !ehSuperAdmin);
       document.getElementById("status-worker-texto").textContent = ehSuperAdmin
-        ? "Crie sua organizacao acima"
-        : "Aguardando liberacao do administrador";
+        ? "Crie sua primeira agencia acima"
+        : "Aguardando liberacao do gerente";
       return;
     }
 
-    orgAtual = orgs[0];
+    const wrapSel = document.getElementById("wrap-seletor-org");
+    const sel = document.getElementById("seletor-org");
+    if (ehSuperAdmin) {
+      wrapSel.classList.remove("hidden");
+      sel.innerHTML =
+        `<option value="todas">Todas as agencias (todos os leads)</option>` +
+        listaOrgs.map((o) => `<option value="${o.id}">${o.nome} (${o.plano})</option>`).join("");
+      orgAtual = {
+        id: "todas",
+        nome: "Todas as agencias",
+        plano: "gerente",
+        modulos_ativos: ["rastreador", "influenciadoras"],
+      };
+      sel.value = "todas";
+    } else {
+      wrapSel.classList.add("hidden");
+      orgAtual = listaOrgs[0];
+    }
+
     document.getElementById("card-criar-org").classList.add("hidden");
-    document.getElementById("org-atual").textContent = `Org: ${orgAtual.nome} (${orgAtual.plano})`;
+    document.getElementById("org-atual").textContent = ehSuperAdmin
+      ? `Visao: ${orgAtual.nome}`
+      : `Org: ${orgAtual.nome} (${orgAtual.plano})`;
     aplicarVisibilidadeModulos(orgAtual.modulos_ativos);
     await carregarDadosOrganizacao();
     iniciarRealtime();
@@ -208,15 +232,34 @@ async function inicializarAppLogado(sessao) {
   }
 }
 
+document.getElementById("seletor-org").addEventListener("change", async (e) => {
+  const valor = e.target.value;
+  if (valor === "todas") {
+    orgAtual = {
+      id: "todas",
+      nome: "Todas as agencias",
+      plano: "gerente",
+      modulos_ativos: ["rastreador", "influenciadoras"],
+    };
+  } else {
+    orgAtual = listaOrgs.find((o) => o.id === valor) || listaOrgs[0];
+  }
+  document.getElementById("org-atual").textContent = `Visao: ${orgAtual.nome}`;
+  aplicarVisibilidadeModulos(orgAtual.modulos_ativos);
+  await carregarDadosOrganizacao();
+});
+
 async function enfileirarTarefa(modulo, tipoTarefa) {
-  if (!orgAtual) {
-    alert("Crie sua organizacao primeiro.");
+  const targetOrgId =
+    orgAtual?.id === "todas" ? listaOrgs[0]?.id : orgAtual?.id;
+  if (!targetOrgId) {
+    alert("Crie sua agencia primeiro.");
     return;
   }
   try {
     await apiFetch("/api/tarefas", {
       method: "POST",
-      body: JSON.stringify({ org_id: orgAtual.id, modulo, tipo_tarefa: tipoTarefa, parametros: {} }),
+      body: JSON.stringify({ org_id: targetOrgId, modulo, tipo_tarefa: tipoTarefa, parametros: {} }),
     });
     await carregarDadosOrganizacao();
     selecionarAba("workers");

@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 
+load_dotenv(Path.cwd() / ".env")
 load_dotenv()
 
 API_URL = os.getenv("SONAR_API_URL", "http://127.0.0.1:8000").rstrip("/")
@@ -21,7 +22,7 @@ POLL_INTERVAL = max(5, int(os.getenv("SONAR_POLL_INTERVAL", "10")))
 DIR_RASTREADOR = os.getenv("SONAR_DIR_RASTREADOR", "").strip()
 DIR_INFLUENCIADORAS = os.getenv("SONAR_DIR_INFLUENCIADORAS", "").strip()
 
-LOG_PRIVADO = Path(__file__).resolve().parent / "worker_interno.log"
+LOG_PRIVADO = Path.cwd() / "worker_interno.log"
 
 
 def _registrar_log_interno(mensagem: str) -> None:
