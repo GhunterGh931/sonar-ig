@@ -459,7 +459,7 @@ def executar_tarefa(
                 client,
                 cmd,
                 pasta,
-                timeout_seg=3600,
+                timeout_seg=21600,
                 tarefa_id=tarefa.get("id"),
             )
             salvos = _sincronizar_influenciadoras(client, org_id, pasta) if org_id else 0
