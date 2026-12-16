@@ -137,7 +137,7 @@ def _rodar_processo(
     client: httpx.Client,
     args: list[str],
     cwd: Path,
-    timeout_seg: int = 3600,
+    timeout_seg: int | None = None,
     tarefa_id: int | None = None,
 ) -> tuple[int, dict[str, Any]]:
     env = os.environ.copy()
@@ -178,7 +178,7 @@ def _rodar_processo(
     try:
         assert proc.stdout is not None
         for linha_bruta in proc.stdout:
-            if time.time() - inicio > timeout_seg:
+            if timeout_seg and (time.time() - inicio > timeout_seg):
                 proc.kill()
                 raise subprocess.TimeoutExpired(args, timeout_seg)
 
@@ -361,7 +361,7 @@ def executar_tarefa(
                 client,
                 cmd,
                 pasta,
-                timeout_seg=7200 if tipo == "panorama_alunos" else 2400,
+                timeout_seg=None,
                 tarefa_id=tarefa.get("id"),
             )
             if codigo == 0:
@@ -459,7 +459,7 @@ def executar_tarefa(
                 client,
                 cmd,
                 pasta,
-                timeout_seg=21600,
+                timeout_seg=None,
                 tarefa_id=tarefa.get("id"),
             )
             salvos = _sincronizar_influenciadoras(client, org_id, pasta) if org_id else 0
