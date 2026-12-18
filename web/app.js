@@ -229,7 +229,7 @@ function renderizarInfluenciadoras() {
     return;
   }
   tbody.innerHTML = filtradas
-    .slice(0, 150)
+    .slice(0, 500)
     .map(
       (i) => `
       <tr>

@@ -533,7 +533,7 @@ def listar_influenciadoras(
     q = sb.table("influenciadoras").select("*")
     if org_id != "todas":
         q = q.eq("org_id", org_id)
-    res = q.order("nota_ia", desc=True, nullsfirst=False).limit(700).execute()
+    res = q.order("nota_ia", desc=True, nullsfirst=False).limit(2000).execute()
     return {"influenciadoras": res.data or []}
 
 
@@ -838,11 +838,11 @@ def worker_obter_estado_influenciadoras(
     sb = get_supabase()
     alvo = _resolver_org_real(sb, org_id or "todas")
     q = sb.table("influenciadoras").select(
-        "id,org_id,username,nome,seguidores,mediana_views,nota_ia,justificativa_ia,convite_sugerido,status,motivo_descarte,atualizado_em"
+        "id,org_id,username,nome,seguidores,mediana_views,nota_ia,justificativa_ia,convite_sugerido,status,motivo_descarte,origem,atualizado_em"
     )
     if alvo and alvo != "global":
         q = q.eq("org_id", alvo)
-    res = q.order("atualizado_em", desc=True).limit(1000).execute()
+    res = q.order("atualizado_em", desc=True).limit(2000).execute()
     return {"org_id": alvo, "itens": res.data or []}
 
 

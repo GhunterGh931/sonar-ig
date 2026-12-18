@@ -346,7 +346,11 @@ def _enviar_decisoes_site_para_google_sheet(
     for it in itens_site:
         u = _limpar_user(it.get("username"))
         st = it.get("status") or "sugerida"
-        if not u or st not in ("aprovada", "convidada", "descartada", "visitou"):
+        origem = (it.get("origem") or "").strip().lower()
+        # Nunca despejar base historica antiga (visitas/ja chamadas) como linhas novas na planilha
+        if origem in ("referencia", "ja_chamada", "ambas", "gsheet_visita", "onedrive"):
+            continue
+        if not u or st not in ("aprovada", "convidada", "descartada"):
             continue
         assinatura = f"{st}|{it.get('motivo_descarte') or ''}"
         if enviados_cache.get(u) == assinatura:
