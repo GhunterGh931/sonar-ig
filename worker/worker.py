@@ -14,6 +14,8 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 
+import sync_bidirecional
+
 load_dotenv(Path.cwd() / ".env")
 load_dotenv()
 
@@ -491,10 +493,21 @@ def loop_principal() -> None:
         return
 
     _registrar_log_interno(f"Worker '{WORKER_ID}' iniciado em {API_URL}")
+    ultimo_sync_bi = 0.0
+    pasta_influ = Path(DIR_INFLUENCIADORAS) if DIR_INFLUENCIADORAS else None
+
     with httpx.Client(timeout=60.0) as client:
         while True:
             try:
                 enviar_heartbeat(client, "online")
+
+                # Sincronizacao bidirecional continua (Excel/CSV + Google Sheets <-> Site) a cada 60s
+                if pasta_influ and (time.time() - ultimo_sync_bi >= 60):
+                    ultimo_sync_bi = time.time()
+                    sync_bidirecional.ciclo_sync_bidirecional(
+                        client, API_URL, headers(), ORG_ID, pasta_influ, _registrar_log_interno
+                    )
+
                 resp = _post_com_retry(
                     client,
                     f"{API_URL}/api/worker/proxima-tarefa",
@@ -517,6 +530,11 @@ def loop_principal() -> None:
                         },
                         tentativas=4,
                     )
+                    if pasta_influ:
+                        sync_bidirecional.ciclo_sync_bidirecional(
+                            client, API_URL, headers(), ORG_ID, pasta_influ, _registrar_log_interno
+                        )
+                        ultimo_sync_bi = time.time()
                     enviar_heartbeat(client, "online")
                 else:
                     time.sleep(POLL_INTERVAL)

@@ -26,6 +26,7 @@ dist/
 *.log
 logs/
 relatorios/
+worker/estado_sync_bidirecional.json
 perfil_navegador_busca/
 .DS_Store
 Thumbs.db

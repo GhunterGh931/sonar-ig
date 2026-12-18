@@ -96,6 +96,7 @@ Quando o Backend e o Painel Web forem publicados na nuvem, o servico local passa
 
 - **Exportacao personalizada de relatorios:** modal para escolher formato (CSV/Excel ou Markdown), grupos/status, nota IA minima, colunas e perfis individuais.
 - **Envio de Convites Assistido (meta 50/dia):** fila das influenciadoras aprovadas com gerador automatico de variacoes de mensagem (variando saudacao, primeiro nome, elogio, proposta e fechamento), contador diario (0/50) e botao 1-clique para copiar a mensagem, abrir o chat DM (`ig.me/m/@perfil`) e marcar automaticamente como `convidada`.
+- **Sincronizacao bidirecional continua (a cada 60 segundos):** o Worker mantem uma conversa automatica constante entre os arquivos Excel/CSV locais, a Planilha Google oficial e o site na nuvem. O que voce roda offline sobe sozinho para o site, e tudo que voce ou a Social Media clica em **Aprovar**, **Convite + Convidar** ou **Reprovar** no site/extensao atualiza automaticamente os `.xlsx`/`.csv` locais e a Planilha Google (sem nunca sobrescrever decisoes humanas ja salvas).
 - **Extensao Chrome/Edge (`extensao-chrome/`):** barra flutuante em tema escuro direto dentro do `instagram.com` com **Aprovar**, **Convite + DM**, **Reprovar (com motivo)** e **avanco automatico para o proximo perfil sugerido da fila**. Para instalar: abra `chrome://extensions` (ou `edge://extensions`), ative **Modo do desenvolvedor** e clique em **Carregar sem compactacao** apontando para a pasta `extensao-chrome/`.
 
 ## Deploy 100% online na nuvem

@@ -159,6 +159,8 @@ class WorkerInfluenciadoraItem(BaseModel):
     nota_ia: int | None = Field(default=None, ge=0, le=100)
     justificativa_ia: str | None = None
     convite_sugerido: str | None = None
+    status: str | None = Field(default=None, pattern="^(sugerida|aprovada|descartada|convidada|visitou)$")
+    motivo_descarte: str | None = None
     origem: str = "hibrido"
 
 
@@ -828,6 +830,22 @@ def worker_concluir_tarefa(
     return {"tarefa": (atualizada.data or [{}])[0]}
 
 
+@app.get("/api/worker/influenciadoras-estado")
+def worker_obter_estado_influenciadoras(
+    org_id: str | None = None,
+    _: None = Depends(exigir_worker_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    alvo = _resolver_org_real(sb, org_id or "todas")
+    q = sb.table("influenciadoras").select(
+        "id,org_id,username,nome,seguidores,mediana_views,nota_ia,justificativa_ia,convite_sugerido,status,motivo_descarte,atualizado_em"
+    )
+    if alvo and alvo != "global":
+        q = q.eq("org_id", alvo)
+    res = q.order("atualizado_em", desc=True).limit(1000).execute()
+    return {"org_id": alvo, "itens": res.data or []}
+
+
 @app.post("/api/worker/resultados/influenciadoras")
 def worker_enviar_influenciadoras(
     body: WorkerLoteInfluenciadorasRequest,
@@ -836,22 +854,65 @@ def worker_enviar_influenciadoras(
     sb = get_supabase()
     if not body.itens:
         return {"salvos": 0}
-    registros = [
-        {
-            "org_id": body.org_id,
-            "username": item.username.strip().lstrip("@").lower(),
-            "nome": item.nome,
-            "seguidores": item.seguidores,
-            "mediana_views": item.mediana_views,
-            "nota_ia": item.nota_ia,
-            "justificativa_ia": item.justificativa_ia,
-            "convite_sugerido": item.convite_sugerido,
+    alvo_org = _resolver_org_real(sb, body.org_id)
+
+    # Busca status atuais para nunca rebaixar decisao humana (aprovada/convidada/descartada/visitou) para sugerida
+    users = [item.username.strip().lstrip("@").lower() for item in body.itens if item.username]
+    existentes_map: dict[str, str] = {}
+    for i in range(0, len(users), 100):
+        bloco = users[i : i + 100]
+        ex = (
+            sb.table("influenciadoras")
+            .select("username,status")
+            .eq("org_id", alvo_org)
+            .in_("username", bloco)
+            .execute()
+            .data
+            or []
+        )
+        for row in ex:
+            existentes_map[row["username"]] = row["status"]
+
+    registros = []
+    agora = datetime.now(timezone.utc).isoformat()
+    for item in body.itens:
+        u = item.username.strip().lstrip("@").lower()
+        if not u:
+            continue
+        status_atual = existentes_map.get(u)
+        status_novo = item.status
+        if status_atual in ("aprovada", "convidada", "descartada", "visitou") and (
+            not status_novo or status_novo == "sugerida"
+        ):
+            status_final = status_atual
+        else:
+            status_final = status_novo or status_atual or "sugerida"
+
+        reg: dict[str, Any] = {
+            "org_id": alvo_org,
+            "username": u,
+            "status": status_final,
             "origem": item.origem,
-            "atualizado_em": datetime.now(timezone.utc).isoformat(),
+            "atualizado_em": agora,
         }
-        for item in body.itens
-    ]
-    sb.table("influenciadoras").upsert(
-        registros, on_conflict="org_id,username"
-    ).execute()
+        if item.nome is not None:
+            reg["nome"] = item.nome
+        if item.seguidores is not None:
+            reg["seguidores"] = item.seguidores
+        if item.mediana_views is not None:
+            reg["mediana_views"] = item.mediana_views
+        if item.nota_ia is not None:
+            reg["nota_ia"] = item.nota_ia
+        if item.justificativa_ia is not None:
+            reg["justificativa_ia"] = item.justificativa_ia
+        if item.convite_sugerido is not None:
+            reg["convite_sugerido"] = item.convite_sugerido
+        if item.motivo_descarte is not None:
+            reg["motivo_descarte"] = item.motivo_descarte
+        registros.append(reg)
+
+    for i in range(0, len(registros), 100):
+        sb.table("influenciadoras").upsert(
+            registros[i : i + 100], on_conflict="org_id,username"
+        ).execute()
     return {"salvos": len(registros)}
