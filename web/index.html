@@ -5,32 +5,63 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sonar IG | Painel Unificado</title>
   <link rel="stylesheet" href="styles.css" />
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
-  <!-- Tela de Login (Supabase Auth, cadastro publico bloqueado) -->
+  <!-- Tela de Login Segura (Backend + 2FA obrigatorio + Bloqueio Brute Force) -->
   <div id="tela-auth" class="auth-screen">
     <div class="auth-card">
       <div class="brand">
         <span class="brand-dot"></span>
         <span>Sonar IG</span>
       </div>
-      <p class="muted">Acesse sua conta para gerenciar o Rastreador IG e as Influenciadoras na nuvem.</p>
+      <p class="muted">Acesso protegido com autenticacao de dois fatores (2FA) obrigatoria.</p>
 
       <form id="form-auth" class="form-stack">
         <label class="field">
           <span>E-mail</span>
-          <input id="auth-email" type="email" placeholder="seu@email.com" required />
+          <input id="auth-email" type="email" placeholder="seu@email.com" autocomplete="username" required />
         </label>
         <label class="field">
           <span>Senha</span>
-          <input id="auth-senha" type="password" placeholder="Minimo 6 caracteres" minlength="6" required />
+          <input id="auth-senha" type="password" placeholder="Minimo 6 caracteres" minlength="6" autocomplete="current-password" required />
         </label>
         <div class="actions">
-          <button type="submit" class="btn" id="btn-entrar">Entrar</button>
+          <button type="submit" class="btn" id="btn-entrar">Continuar para 2FA</button>
         </div>
-        <p class="muted">Acesso restrito. Novos usuarios sao liberados apenas pelo gerente.</p>
+        <p class="muted">Acesso restrito. Apos 3 tentativas invalidas, o acesso e bloqueado por 5 minutos.</p>
         <p id="auth-feedback" class="muted"></p>
+      </form>
+
+      <form id="form-2fa" class="form-stack hidden">
+        <div id="box-2fa-setup" class="twofa-setup hidden">
+          <h3>Configure seu Autenticador (2FA)</h3>
+          <p class="muted">Escaneie o QR Code abaixo no Google Authenticator, Authy ou Microsoft Authenticator:</p>
+          <div class="qr-wrap">
+            <img id="twofa-qr-img" alt="QR Code 2FA" />
+          </div>
+          <div class="field">
+            <span>Ou digite a chave manual:</span>
+            <div class="inline-form">
+              <code id="twofa-chave-manual" class="secret-code"></code>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-copiar-chave-2fa">Copiar</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="box-2fa-login" class="hidden">
+          <h3>Verificacao de Dois Fatores</h3>
+          <p class="muted">Digite o codigo de 6 digitos do seu aplicativo autenticador para <strong id="twofa-email-alvo"></strong>.</p>
+        </div>
+
+        <label class="field">
+          <span>Codigo de 6 digitos</span>
+          <input id="twofa-codigo" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autocomplete="one-time-code" required />
+        </label>
+        <div class="actions">
+          <button type="submit" class="btn" id="btn-confirmar-2fa">Verificar e Entrar</button>
+          <button type="button" class="btn btn-secondary" id="btn-voltar-login">Voltar</button>
+        </div>
+        <p id="twofa-feedback" class="muted"></p>
       </form>
     </div>
   </div>
@@ -47,6 +78,7 @@
         <button class="nav-btn active" data-tab="visao-geral">Visao Geral</button>
         <button class="nav-btn" data-tab="rastreador" data-modulo="rastreador">Rastreador IG</button>
         <button class="nav-btn" data-tab="influenciadoras" data-modulo="influenciadoras">Influenciadoras</button>
+        <button class="nav-btn" id="nav-chamadas" data-modulo="influenciadoras" onclick="abrirInfluenciadorasChamadas()">Influenciadoras Chamadas</button>
         <button class="nav-btn" data-tab="convites" data-modulo="influenciadoras">Envio de Convites (50/dia)</button>
         <button class="nav-btn" data-tab="workers">Workers e Fila</button>
         <button class="nav-btn hidden" id="nav-admin" data-tab="admin">Administracao</button>
@@ -124,13 +156,17 @@
       <!-- ABA: VISAO GERAL -->
       <section id="tab-visao-geral" class="tab-content">
         <div class="stats-grid">
-          <div class="stat-card">
-            <span class="muted">Perfis no Rastreador IG</span>
+          <div class="stat-card clickable" onclick="abrirClientesCarrossel()" title="Clique para ver e editar clientes">
+            <span class="muted">Clientes / Perfis Rastreador</span>
             <strong id="kpi-perfis">0</strong>
           </div>
           <div class="stat-card">
             <span class="muted">Base de Influenciadoras</span>
             <strong id="kpi-influ-total">0</strong>
+          </div>
+          <div class="stat-card clickable" onclick="abrirInfluenciadorasChamadas()" title="Clique para ver todas as influenciadoras ja chamadas">
+            <span class="muted">Influenciadoras Chamadas</span>
+            <strong id="kpi-influ-chamadas">0</strong>
           </div>
           <div class="stat-card">
             <span class="muted">Influenciadoras Sugeridas</span>
@@ -148,8 +184,8 @@
             <p class="muted">Monitoramento de perfis via API oficial da Meta, Carrosseis X NEWS e Panorama dos alunos.</p>
             <div class="actions">
               <button class="btn" onclick="enfileirarTarefa('rastreador', 'rodada_completa')">Rodar agora</button>
+              <button class="btn btn-secondary" onclick="abrirClientesCarrossel()">Clientes para Carrossel (Editar Lista)</button>
               <button class="btn btn-secondary" onclick="enfileirarTarefa('rastreador', 'rodada_fds')">Com fim de semana (74h)</button>
-              <button class="btn btn-secondary" onclick="enfileirarTarefa('rastreador', 'teste_5_perfis')">Teste 5 perfis</button>
               <button class="btn btn-secondary" onclick="selecionarAba('rastreador')">Ver todas as funcoes</button>
             </div>
           </div>
@@ -158,7 +194,8 @@
             <h3>Modulo Influenciadoras</h3>
             <p class="muted">Busca hibrida (API + navegador seguro), avaliacao de lista, aprovacao visual e treino de IA.</p>
             <div class="actions">
-              <button class="btn" onclick="enfileirarTarefa('influenciadoras', 'busca_hibrida')">Buscar novas (10)</button>
+              <button class="btn" onclick="abrirInfluenciadorasChamadas()">Ver Todas Chamadas</button>
+              <button class="btn btn-secondary" onclick="enfileirarTarefa('influenciadoras', 'busca_hibrida')">Buscar novas (10)</button>
               <button class="btn btn-secondary" onclick="enfileirarTarefa('influenciadoras', 'treinar_padrao')">Atualizar padrao IA</button>
               <button class="btn btn-secondary" onclick="selecionarAba('influenciadoras')">Ver todas as funcoes</button>
             </div>
@@ -184,6 +221,7 @@
             <p class="muted">Processa cards aprovados no Trello, analisa comentarios de ajuste e gera o Panorama mensal.</p>
             <div class="actions">
               <button class="btn" onclick="enfileirarTarefa('rastreador', 'carrossel_aprovados')">Fazer carrosseis aprovados</button>
+              <button class="btn btn-secondary" onclick="abrirClientesCarrossel()">Lista de Clientes (Editar)</button>
               <button class="btn btn-secondary" onclick="enfileirarTarefa('rastreador', 'analisar_ajustes')">Analisar ajustes</button>
               <button class="btn btn-secondary" onclick="enfileirarTarefa('rastreador', 'panorama_alunos')">Panorama dos alunos</button>
               <a class="btn btn-secondary" href="https://trello.com/b/ousmbDNb/time-marketing-xfranchise" target="_blank" rel="noopener">Abrir Trello</a>
@@ -191,13 +229,22 @@
           </div>
         </div>
 
-        <div class="card">
+        <div class="card" id="card-clientes-perfis">
           <div class="topbar">
-            <h2>Perfis Monitorados (<span id="contador-perfis">0</span>)</h2>
+            <div>
+              <h2>Clientes e Perfis Monitorados (<span id="contador-perfis">0</span>)</h2>
+              <p class="muted">Acesse, copie o @ ou edite diretamente os clientes para montar carrosseis e monitorar perfis.</p>
+            </div>
             <div class="inline-form">
               <input id="busca-perfis" type="text" placeholder="Buscar @ ou marca..." />
+              <select id="filtro-perfis-tipo">
+                <option value="todos">Todos os tipos</option>
+                <option value="marca">Marca / Cliente</option>
+                <option value="dono">Dono</option>
+                <option value="concorrente">Concorrente</option>
+              </select>
               <select id="filtro-perfis">
-                <option value="todos">Todos</option>
+                <option value="todos">Todos status</option>
                 <option value="ativos">Ativos</option>
                 <option value="pausados">Pausados</option>
               </select>
@@ -288,13 +335,15 @@
           </div>
         </div>
 
-        <div class="card">
+        <div class="card" id="card-base-influs">
           <div class="topbar">
             <h2>Base e Aprovacao de Influenciadoras (<span id="contador-influs">0</span>)</h2>
             <div class="inline-form">
+              <button type="button" class="btn btn-sm" onclick="filtrarChamadasDireto()">Todas Chamadas (<span id="badge-qtd-chamadas">0</span>)</button>
               <input id="busca-influs" type="text" placeholder="Buscar @ ou nome..." />
               <select id="filtro-influs">
                 <option value="todos">Todos os status</option>
+                <option value="chamadas">Todas as chamadas (Convidadas + Visitaram)</option>
                 <option value="sugerida" selected>Sugeridas (para aprovar)</option>
                 <option value="aprovada">Aprovadas</option>
                 <option value="convidada">Ja convidadas</option>
@@ -487,8 +536,64 @@
             </table>
           </div>
         </div>
+
+        <div class="card">
+          <h2>Usuarios e Autenticacao de Dois Fatores (2FA)</h2>
+          <p class="muted">Todo usuario precisa configurar o aplicativo autenticador no primeiro login. Se alguem trocar de celular, clique em Resetar 2FA.</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>E-mail</th>
+                  <th>Status 2FA</th>
+                  <th>Acao</th>
+                </tr>
+              </thead>
+              <tbody id="tabela-admin-users">
+                <tr><td colspan="3" class="muted">Carregando usuarios...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </section>
     </main>
+  </div>
+
+  <!-- Modal Editar Cliente / Perfil Monitorado -->
+  <div id="modal-editar-perfil" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width: 480px;">
+      <div class="topbar">
+        <h2>Editar Cliente / Perfil</h2>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="fecharModalEditarPerfil()">Fechar</button>
+      </div>
+      <form id="form-editar-perfil" class="form-stack">
+        <input type="hidden" id="edit-perfil-id" />
+        <label class="field">
+          <span>@Username do Instagram</span>
+          <input id="edit-perfil-user" type="text" placeholder="@perfil" required />
+        </label>
+        <label class="field">
+          <span>Nome da Marca / Cliente</span>
+          <input id="edit-perfil-marca" type="text" placeholder="Ex.: Cheirin Bao" />
+        </label>
+        <label class="field">
+          <span>Tipo</span>
+          <select id="edit-perfil-tipo">
+            <option value="marca">Marca / Cliente</option>
+            <option value="dono">Dono</option>
+            <option value="concorrente">Concorrente</option>
+          </select>
+        </label>
+        <label class="check-label">
+          <input type="checkbox" id="edit-perfil-monitorar" checked />
+          Monitorar perfil (Ativo)
+        </label>
+        <div class="actions" style="justify-content: flex-end;">
+          <button type="button" class="btn btn-secondary" onclick="fecharModalEditarPerfil()">Cancelar</button>
+          <button type="submit" class="btn">Salvar alteracoes</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <!-- Modal Guia de Instalacao da Extensao -->

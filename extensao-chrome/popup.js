@@ -1,5 +1,3 @@
-const SUPABASE_URL = "https://sonyhwngwnsndzxtnifq.supabase.co";
-const SUPABASE_KEY = "sb_publishable_QO3GYz-b6DShW8iv6Gi1IA_eLIAB3Lo";
 const API_URL = "https://sonar-ig-backend.onrender.com";
 
 function atualizarTela(sessao) {
@@ -20,31 +18,50 @@ document.getElementById("btn-abrir-painel").addEventListener("click", () => {
 
 document.getElementById("btn-entrar").addEventListener("click", async () => {
   const email = document.getElementById("email").value.trim();
-  const password = document.getElementById("senha").value;
+  const senha = document.getElementById("senha").value;
+  const codigo = (document.getElementById("codigo-2fa")?.value || "").trim();
   const msg = document.getElementById("msg");
-  msg.textContent = "Conectando...";
+
+  if (!email || !senha) {
+    msg.textContent = "Preencha e-mail e senha.";
+    return;
+  }
+  msg.textContent = "Validando credenciais...";
 
   try {
-    const authResp = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+    const loginResp = await fetch(`${API_URL}/api/auth/login`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        apikey: SUPABASE_KEY,
-      },
-      body: JSON.stringify({ email, password }),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, senha }),
     });
-    const authData = await authResp.json();
-    if (!authResp.ok || !authData.access_token) {
-      throw new Error(authData.error_description || authData.msg || "Login invalido");
+    const loginData = await loginResp.json().catch(() => ({}));
+    if (!loginResp.ok) {
+      throw new Error(loginData.detail || "Login invalido");
+    }
+    if (loginData.requires_2fa_setup) {
+      throw new Error("Configure seu 2FA primeiro abrindo o Painel Web (botao azul acima).");
+    }
+    if (!codigo || codigo.length < 6) {
+      throw new Error("Informe o codigo 2FA de 6 digitos do seu autenticador.");
+    }
+
+    const verResp = await fetch(`${API_URL}/api/auth/2fa/verificar`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pre_auth_token: loginData.pre_auth_token, codigo }),
+    });
+    const verData = await verResp.json().catch(() => ({}));
+    if (!verResp.ok || !verData.access_token) {
+      throw new Error(verData.detail || "Codigo 2FA invalido");
     }
 
     const meResp = await fetch(`${API_URL}/api/me`, {
-      headers: { Authorization: `Bearer ${authData.access_token}` },
+      headers: { Authorization: `Bearer ${verData.access_token}` },
     });
-    const meData = await meResp.json();
+    const meData = await meResp.json().catch(() => ({}));
     const org = (meData.organizacoes || [])[0];
     const sessao = {
-      access_token: authData.access_token,
+      access_token: verData.access_token,
       email,
       org_id: meData.super_admin ? "todas" : (org ? org.id : ""),
       org_nome: meData.super_admin ? "Gerente Geral" : (org ? org.nome : "Agencia"),

@@ -479,3 +479,47 @@ th {
     flex-wrap: wrap;
   }
 }
+
+
+/* Estilos de 2FA e cards clicaveis */
+.twofa-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.qr-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 12px;
+  background: #ffffff;
+  border-radius: 10px;
+}
+
+.qr-wrap img {
+  width: 190px;
+  height: 190px;
+  display: block;
+}
+
+.secret-code {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+  letter-spacing: 0.08em;
+  color: var(--text);
+  word-break: break-all;
+  flex: 1;
+}
+
+.stat-card.clickable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.stat-card.clickable:hover {
+  border-color: var(--accent);
+  transform: translateY(-2px);
+}

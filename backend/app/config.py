@@ -20,6 +20,10 @@ class Settings:
     supabase_url: str = os.getenv("SUPABASE_URL", "").strip()
     supabase_service_role_key: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     worker_shared_secret: str = os.getenv("WORKER_SHARED_SECRET", "").strip()
+    auth_session_secret: str = os.getenv("AUTH_SESSION_SECRET", "").strip()
+    login_max_tentativas: int = int(os.getenv("LOGIN_MAX_TENTATIVAS", "3"))
+    login_bloqueio_segundos: int = int(os.getenv("LOGIN_BLOQUEIO_SEGUNDOS", "300"))
+    sessao_ttl_segundos: int = int(os.getenv("SESSAO_TTL_SEGUNDOS", "43200"))
     gsheet_webapp_url: str = os.getenv("GSHEET_WEBAPP_URL", "").strip()
     gsheet_webapp_key: str = os.getenv("GSHEET_WEBAPP_KEY", "cheirinbao-2026").strip()
     super_admin_emails: tuple[str, ...] = tuple(

@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 import re
 from typing import Any
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 import httpx
 from pydantic import BaseModel, Field
@@ -12,8 +12,18 @@ from .auth import (
     get_supabase,
 )
 from .config import settings
+from .security import (
+    autenticar_senha_supabase,
+    controle_brute_force,
+    extrair_ip_cliente,
+    gerar_qr_code_data_uri,
+    gerar_segredo_totp,
+    gerar_token_assinado,
+    validar_token_assinado,
+    verificar_codigo_totp,
+)
 
-app = FastAPI(title=settings.app_name, version="0.2.0")
+app = FastAPI(title=settings.app_name, version="0.3.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -23,6 +33,27 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def adicionar_headers_seguranca(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if request.url.path.startswith("/api/auth"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=120)
+    senha: str = Field(min_length=6, max_length=128)
+
+
+class Verificar2FARequest(BaseModel):
+    pre_auth_token: str = Field(min_length=10, max_length=2000)
+    codigo: str = Field(min_length=6, max_length=12)
 
 
 class CriarOrgRequest(BaseModel):
@@ -58,7 +89,10 @@ class CriarPerfilRequest(BaseModel):
 
 
 class AtualizarPerfilRequest(BaseModel):
-    monitorar: bool
+    username: str | None = Field(default=None, min_length=2, max_length=60)
+    nome_marca: str | None = None
+    tipo: str | None = Field(default=None, pattern="^(marca|dono|concorrente)$")
+    monitorar: bool | None = None
 
 
 class DecidirUsernameRequest(BaseModel):
@@ -235,7 +269,129 @@ def health() -> dict[str, Any]:
         "app": settings.app_name,
         "env": settings.app_env,
         "supabase_configurado": settings.supabase_configurado,
+        "seguranca_2fa": True,
         "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.post("/api/auth/login")
+def auth_login(body: LoginRequest, request: Request) -> dict[str, Any]:
+    ip = extrair_ip_cliente(request)
+    email = body.email.strip().lower()
+    controle_brute_force.verificar_bloqueio(ip, email)
+
+    user = autenticar_senha_supabase(email, body.senha)
+    if not user:
+        bloqueou, restantes = controle_brute_force.registrar_falha(ip, email)
+        if bloqueou:
+            mins = max(1, settings.login_bloqueio_segundos // 60)
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Muitas tentativas de senha incorreta. Acesso bloqueado por {mins} minutos.",
+                headers={"Retry-After": str(settings.login_bloqueio_segundos)},
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"E-mail ou senha invalidos. Tentativas restantes antes do bloqueio de 5 min: {restantes}.",
+        )
+
+    controle_brute_force.limpar_falhas(ip, email)
+    sb = get_supabase()
+    admin_user = sb.auth.admin.get_user_by_id(user["id"]).user
+    app_meta = dict(getattr(admin_user, "app_metadata", None) or {})
+    totp_enabled = bool(app_meta.get("totp_enabled") and app_meta.get("totp_secret"))
+
+    pre_auth_token = gerar_token_assinado(
+        {
+            "typ": "pre_auth",
+            "sub": user["id"],
+            "email": user["email"],
+            "setup": not totp_enabled,
+        },
+        ttl_segundos=300,
+    )
+
+    if not totp_enabled:
+        segredo = app_meta.get("totp_pending_secret") or gerar_segredo_totp()
+        if app_meta.get("totp_pending_secret") != segredo:
+            app_meta["totp_pending_secret"] = segredo
+            sb.auth.admin.update_user_by_id(user["id"], {"app_metadata": app_meta})
+        qr_data_uri = gerar_qr_code_data_uri(user["email"], segredo, issuer=settings.app_name)
+        return {
+            "requires_2fa": True,
+            "requires_2fa_setup": True,
+            "pre_auth_token": pre_auth_token,
+            "email": user["email"],
+            "qr_code_data_uri": qr_data_uri,
+            "chave_manual": segredo,
+        }
+
+    return {
+        "requires_2fa": True,
+        "requires_2fa_setup": False,
+        "pre_auth_token": pre_auth_token,
+        "email": user["email"],
+    }
+
+
+@app.post("/api/auth/2fa/verificar")
+def auth_verificar_2fa(body: Verificar2FARequest, request: Request) -> dict[str, Any]:
+    ip = extrair_ip_cliente(request)
+    try:
+        pre = validar_token_assinado(body.pre_auth_token, tipo_esperado="pre_auth")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Etapa de login expirada. Faca login novamente com e-mail e senha.",
+        ) from exc
+
+    user_id = str(pre["sub"])
+    email = str(pre["email"]).strip().lower()
+    ident_2fa = f"2fa:{email}"
+    controle_brute_force.verificar_bloqueio(ip, ident_2fa)
+
+    sb = get_supabase()
+    admin_user = sb.auth.admin.get_user_by_id(user_id).user
+    app_meta = dict(getattr(admin_user, "app_metadata", None) or {})
+    em_setup = bool(pre.get("setup"))
+    segredo = app_meta.get("totp_pending_secret") if em_setup else app_meta.get("totp_secret")
+
+    if not segredo or not verificar_codigo_totp(segredo, body.codigo):
+        bloqueou, restantes = controle_brute_force.registrar_falha(ip, ident_2fa)
+        if bloqueou:
+            mins = max(1, settings.login_bloqueio_segundos // 60)
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Codigo 2FA incorreto varias vezes. Bloqueado por {mins} minutos.",
+                headers={"Retry-After": str(settings.login_bloqueio_segundos)},
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Codigo 2FA invalido. Tentativas restantes antes do bloqueio de 5 min: {restantes}.",
+        )
+
+    controle_brute_force.limpar_falhas(ip, ident_2fa)
+    if em_setup:
+        app_meta["totp_secret"] = segredo
+        app_meta["totp_enabled"] = True
+        app_meta.pop("totp_pending_secret", None)
+        app_meta["totp_configurado_em"] = datetime.now(timezone.utc).isoformat()
+        sb.auth.admin.update_user_by_id(user_id, {"app_metadata": app_meta})
+
+    access_token = gerar_token_assinado(
+        {
+            "typ": "session",
+            "sub": user_id,
+            "email": email,
+            "mfa": True,
+        },
+        ttl_segundos=settings.sessao_ttl_segundos,
+    )
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "expires_in": settings.sessao_ttl_segundos,
+        "user": {"id": user_id, "email": email, "mfa": True},
     }
 
 
@@ -382,6 +538,44 @@ def admin_criar_usuario(
     return {"usuario_id": novo_id, "email": email, "org_id": body.org_id, "papel": body.papel}
 
 
+@app.get("/api/admin/usuarios")
+def admin_listar_usuarios(
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    _exigir_super_admin(usuario)
+    sb = get_supabase()
+    users = sb.auth.admin.list_users()
+    lista = []
+    for u in users or []:
+        meta = getattr(u, "app_metadata", None) or {}
+        lista.append(
+            {
+                "id": u.id,
+                "email": u.email,
+                "totp_enabled": bool(meta.get("totp_enabled") and meta.get("totp_secret")),
+                "criado_em": str(getattr(u, "created_at", "") or ""),
+            }
+        )
+    lista.sort(key=lambda item: (item.get("email") or "").lower())
+    return {"usuarios": lista}
+
+
+@app.post("/api/admin/usuarios/{user_id}/resetar-2fa")
+def admin_resetar_2fa_usuario(
+    user_id: str,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    _exigir_super_admin(usuario)
+    sb = get_supabase()
+    admin_user = sb.auth.admin.get_user_by_id(user_id).user
+    meta = dict(getattr(admin_user, "app_metadata", None) or {})
+    meta["totp_enabled"] = False
+    meta.pop("totp_secret", None)
+    meta.pop("totp_pending_secret", None)
+    sb.auth.admin.update_user_by_id(user_id, {"app_metadata": meta})
+    return {"ok": True, "user_id": user_id}
+
+
 @app.post("/api/tarefas", status_code=status.HTTP_201_CREATED)
 def criar_tarefa(
     body: CriarTarefaRequest,
@@ -485,11 +679,43 @@ def atualizar_perfil(
 ) -> dict[str, Any]:
     sb = get_supabase()
     _garantir_membro(sb, org_id, usuario)
-    q = sb.table("perfis_monitorados").update({"monitorar": body.monitorar}).eq("id", perfil_id)
+    patch: dict[str, Any] = {}
+    if body.monitorar is not None:
+        patch["monitorar"] = body.monitorar
+    if body.username is not None:
+        user_limpo = body.username.strip().lstrip("@").lower()
+        if not user_limpo or " " in user_limpo:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Username invalido.",
+            )
+        patch["username"] = user_limpo
+    if body.nome_marca is not None:
+        patch["nome_marca"] = body.nome_marca.strip() or None
+    if body.tipo is not None:
+        patch["tipo"] = body.tipo
+    if not patch:
+        return {"perfil": {}}
+    q = sb.table("perfis_monitorados").update(patch).eq("id", perfil_id)
     if org_id != "todas":
         q = q.eq("org_id", org_id)
     res = q.execute()
     return {"perfil": (res.data or [{}])[0]}
+
+
+@app.delete("/api/perfis/{org_id}/{perfil_id}")
+def remover_perfil(
+    org_id: str,
+    perfil_id: int,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    sb = get_supabase()
+    _garantir_membro(sb, org_id, usuario)
+    q = sb.table("perfis_monitorados").delete().eq("id", perfil_id)
+    if org_id != "todas":
+        q = q.eq("org_id", org_id)
+    q.execute()
+    return {"ok": True, "id": perfil_id}
 
 
 @app.post("/api/perfis/{org_id}", status_code=status.HTTP_201_CREATED)

@@ -4,6 +4,7 @@ from fastapi import Header, HTTPException, status
 from supabase import Client, create_client
 
 from .config import settings
+from .security import validar_token_assinado
 
 _supabase_client: Client | None = None
 
@@ -32,16 +33,19 @@ def exigir_usuario_autenticado(
             detail="Token de autenticacao ausente.",
         )
     token = authorization.split(" ", 1)[1].strip()
-    sb = get_supabase()
     try:
-        resposta = sb.auth.get_user(token)
-        if not resposta or not resposta.user:
-            raise ValueError("Usuario invalido")
-        return {"id": resposta.user.id, "email": resposta.user.email}
+        payload = validar_token_assinado(token, tipo_esperado="session")
+        if not payload.get("mfa") or not payload.get("sub") or not payload.get("email"):
+            raise ValueError("Sessao sem 2FA verificado.")
+        return {
+            "id": str(payload["sub"]),
+            "email": str(payload["email"]).strip().lower(),
+            "mfa": True,
+        }
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Sessao invalida ou expirada.",
+            detail="Sessao invalida, expirada ou sem autenticacao de dois fatores (2FA).",
         ) from exc
 
 

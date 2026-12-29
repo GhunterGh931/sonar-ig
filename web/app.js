@@ -1,8 +1,5 @@
 const config = window.SONAR_CONFIG || {};
-const sb = window.supabase.createClient(
-  config.SUPABASE_URL,
-  config.SUPABASE_PUBLISHABLE_KEY || config.SUPABASE_ANON_KEY
-);
+const CHAVE_SESSAO = "sonar_ig_sessao_v2";
 
 const titulos = {
   "visao-geral": "Visao Geral",
@@ -14,13 +11,50 @@ const titulos = {
 };
 
 let sessaoAtual = null;
+let preAuthAtual = null;
 let orgAtual = null;
 let listaOrgs = [];
 let cachePerfis = [];
 let cacheInflus = [];
 let ehSuperAdmin = false;
-let canalRealtime = null;
 let intervaloAtualizacao = null;
+
+function salvarSessaoLocal(sessao) {
+  try {
+    if (sessao) {
+      localStorage.setItem(CHAVE_SESSAO, JSON.stringify(sessao));
+    } else {
+      localStorage.removeItem(CHAVE_SESSAO);
+      localStorage.removeItem("sonar_ext_bridge");
+    }
+  } catch {}
+}
+
+function carregarSessaoLocal() {
+  try {
+    const raw = localStorage.getItem(CHAVE_SESSAO);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function encerrarSessaoUI(mensagem = "") {
+  salvarSessaoLocal(null);
+  sessaoAtual = null;
+  preAuthAtual = null;
+  orgAtual = null;
+  if (intervaloAtualizacao) {
+    clearInterval(intervaloAtualizacao);
+    intervaloAtualizacao = null;
+  }
+  document.getElementById("tela-app").classList.add("hidden");
+  document.getElementById("tela-auth").classList.remove("hidden");
+  voltarParaEtapaSenha();
+  if (mensagem) {
+    document.getElementById("auth-feedback").textContent = mensagem;
+  }
+}
 
 function selecionarAba(tabId) {
   document.querySelectorAll(".nav-btn").forEach((btn) => {
@@ -35,7 +69,9 @@ function selecionarAba(tabId) {
 window.selecionarAba = selecionarAba;
 
 document.querySelectorAll(".nav-btn").forEach((btn) => {
-  btn.addEventListener("click", () => selecionarAba(btn.dataset.tab));
+  if (btn.dataset.tab) {
+    btn.addEventListener("click", () => selecionarAba(btn.dataset.tab));
+  }
 });
 
 async function apiFetch(caminho, opcoes = {}) {
@@ -47,6 +83,10 @@ async function apiFetch(caminho, opcoes = {}) {
   };
   const resp = await fetch(`${config.API_URL}${caminho}`, { ...opcoes, headers });
   const data = await resp.json().catch(() => ({}));
+  if (resp.status === 401 && !caminho.startsWith("/api/auth/")) {
+    encerrarSessaoUI("Sua sessao expirou. Entre novamente com senha e 2FA.");
+    throw new Error(data.detail || "Sessao expirada.");
+  }
   if (!resp.ok) {
     throw new Error(data.detail || `Erro HTTP ${resp.status}`);
   }
@@ -161,10 +201,12 @@ function renderizarTabelaTarefas(lista) {
 function renderizarPerfis() {
   const busca = (document.getElementById("busca-perfis")?.value || "").trim().toLowerCase();
   const filtro = document.getElementById("filtro-perfis")?.value || "todos";
+  const filtroTipo = document.getElementById("filtro-perfis-tipo")?.value || "todos";
 
   const filtrados = cachePerfis.filter((p) => {
     if (filtro === "ativos" && !p.monitorar) return false;
     if (filtro === "pausados" && p.monitorar) return false;
+    if (filtroTipo !== "todos" && p.tipo !== filtroTipo) return false;
     if (busca) {
       const alvo = `${p.username || ""} ${p.nome_marca || ""}`.toLowerCase();
       if (!alvo.includes(busca)) return false;
@@ -181,7 +223,6 @@ function renderizarPerfis() {
     return;
   }
   tbody.innerHTML = filtrados
-    .slice(0, 150)
     .map(
       (p) => `
       <tr>
@@ -190,9 +231,15 @@ function renderizarPerfis() {
         <td>${p.tipo}</td>
         <td><span class="badge ${p.monitorar ? "concluida" : "erro"}">${p.monitorar ? "Ativo" : "Pausado"}</span></td>
         <td>
-          <button class="btn btn-secondary btn-sm" onclick="alternarPerfil(${p.id}, ${!p.monitorar})">
-            ${p.monitorar ? "Pausar" : "Ativar"}
-          </button>
+          <div class="actions">
+            <a class="btn btn-secondary btn-sm" href="https://instagram.com/${p.username}" target="_blank" rel="noopener">IG</a>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="copiarTextoRapido('@${p.username}')">Copiar @</button>
+            <button type="button" class="btn btn-sm" onclick="abrirModalEditarPerfil(${p.id})">Editar</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="alternarPerfil(${p.id}, ${!p.monitorar})">
+              ${p.monitorar ? "Pausar" : "Ativar"}
+            </button>
+            <button type="button" class="btn btn-danger btn-sm" onclick="removerPerfil(${p.id}, '${p.username}')">Remover</button>
+          </div>
         </td>
       </tr>`
     )
@@ -203,7 +250,11 @@ function obterInfluenciadorasFiltradas() {
   const busca = (document.getElementById("busca-influs")?.value || "").trim().toLowerCase();
   const filtro = document.getElementById("filtro-influs")?.value || "todos";
   const lista = cacheInflus.filter((i) => {
-    if (filtro !== "todos" && i.status !== filtro) return false;
+    if (filtro === "chamadas") {
+      if (i.status !== "convidada" && i.status !== "visitou") return false;
+    } else if (filtro !== "todos" && i.status !== filtro) {
+      return false;
+    }
     if (filtro === "sugerida" && i.nota_ia == null && !busca) return false;
     if (busca) {
       const alvo = `${i.username || ""} ${i.nome || ""}`.toLowerCase();
@@ -216,12 +267,19 @@ function obterInfluenciadorasFiltradas() {
 
 function renderizarInfluenciadoras() {
   const filtradas = obterInfluenciadorasFiltradas();
+  const totalChamadas = cacheInflus.filter(
+    (i) => i.status === "convidada" || i.status === "visitou"
+  ).length;
 
   document.getElementById("contador-influs").textContent = String(filtradas.length);
   document.getElementById("kpi-influ-total").textContent = String(cacheInflus.length);
   document.getElementById("kpi-influ-sugeridas").textContent = String(
     cacheInflus.filter((i) => i.status === "sugerida").length
   );
+  const kpiChamadas = document.getElementById("kpi-influ-chamadas");
+  if (kpiChamadas) kpiChamadas.textContent = String(totalChamadas);
+  const badgeChamadas = document.getElementById("badge-qtd-chamadas");
+  if (badgeChamadas) badgeChamadas.textContent = String(totalChamadas);
 
   const tbody = document.getElementById("tabela-influenciadoras");
   if (!filtradas.length) {
@@ -268,6 +326,65 @@ async function alternarPerfil(perfilId, monitorar) {
     alert(`Erro ao atualizar perfil: ${err.message}`);
   }
 }
+
+function abrirModalEditarPerfil(perfilId) {
+  const perfil = cachePerfis.find((p) => p.id === perfilId);
+  if (!perfil) return;
+  document.getElementById("edit-perfil-id").value = String(perfil.id);
+  document.getElementById("edit-perfil-user").value = perfil.username || "";
+  document.getElementById("edit-perfil-marca").value = perfil.nome_marca || "";
+  document.getElementById("edit-perfil-tipo").value = perfil.tipo || "marca";
+  document.getElementById("edit-perfil-monitorar").checked = Boolean(perfil.monitorar);
+  document.getElementById("modal-editar-perfil").classList.remove("hidden");
+}
+
+function fecharModalEditarPerfil() {
+  document.getElementById("modal-editar-perfil")?.classList.add("hidden");
+}
+
+async function removerPerfil(perfilId, username) {
+  if (!orgAtual) return;
+  if (!confirm(`Remover @${username} da lista de clientes/perfis?`)) return;
+  try {
+    await apiFetch(`/api/perfis/${orgAtual.id}/${perfilId}`, {
+      method: "DELETE",
+    });
+    await carregarDadosOrganizacao();
+  } catch (err) {
+    alert(`Erro ao remover perfil: ${err.message}`);
+  }
+}
+
+function copiarTextoRapido(txt) {
+  navigator.clipboard?.writeText(txt).catch(() => {});
+}
+
+function abrirInfluenciadorasChamadas() {
+  selecionarAba("influenciadoras");
+  const sel = document.getElementById("filtro-influs");
+  if (sel) sel.value = "chamadas";
+  renderizarInfluenciadoras();
+  document.getElementById("card-base-influs")?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function filtrarChamadasDireto() {
+  const sel = document.getElementById("filtro-influs");
+  if (sel) sel.value = "chamadas";
+  renderizarInfluenciadoras();
+}
+
+function abrirClientesCarrossel() {
+  selecionarAba("rastreador");
+  document.getElementById("card-clientes-perfis")?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+window.abrirModalEditarPerfil = abrirModalEditarPerfil;
+window.fecharModalEditarPerfil = fecharModalEditarPerfil;
+window.removerPerfil = removerPerfil;
+window.copiarTextoRapido = copiarTextoRapido;
+window.abrirInfluenciadorasChamadas = abrirInfluenciadorasChamadas;
+window.filtrarChamadasDireto = filtrarChamadasDireto;
+window.abrirClientesCarrossel = abrirClientesCarrossel;
 
 async function decidirInfluenciadora(itemId, novoStatus) {
   if (!orgAtual) return;
@@ -893,30 +1010,9 @@ async function carregarDadosOrganizacao() {
   }
 }
 
-function iniciarRealtime() {
-  if (canalRealtime) {
-    sb.removeChannel(canalRealtime);
-  }
-  if (!orgAtual) return;
-
-  const filtroTarefa =
-    orgAtual.id === "todas"
-      ? { event: "*", schema: "public", table: "fila_tarefas" }
-      : { event: "*", schema: "public", table: "fila_tarefas", filter: `org_id=eq.${orgAtual.id}` };
-
-  canalRealtime = sb
-    .channel(`sonar-org-${orgAtual.id}`)
-    .on("postgres_changes", filtroTarefa, () => carregarDadosOrganizacao())
-    .on(
-      "postgres_changes",
-      { event: "*", schema: "public", table: "workers_status" },
-      () => carregarDadosOrganizacao()
-    )
-    .subscribe();
-}
-
 async function inicializarAppLogado(sessao) {
   sessaoAtual = sessao;
+  salvarSessaoLocal(sessao);
   document.getElementById("tela-auth").classList.add("hidden");
   document.getElementById("tela-app").classList.remove("hidden");
   document.getElementById("usuario-atual").textContent = `Usuario: ${sessao.user.email}`;
@@ -929,6 +1025,7 @@ async function inicializarAppLogado(sessao) {
     if (ehSuperAdmin) {
       document.getElementById("usuario-atual").textContent = `Gerente Geral: ${sessao.user.email}`;
       carregarAdminOrgs();
+      carregarAdminUsuarios();
     }
 
     if (!listaOrgs.length) {
@@ -967,7 +1064,7 @@ async function inicializarAppLogado(sessao) {
       : `Org: ${orgAtual.nome} (${orgAtual.plano})`;
     aplicarVisibilidadeModulos(orgAtual.modulos_ativos);
 
-    // Sincroniza sessao automaticamente com a Extensao Sonar IG (sem precisar digitar senha nela)
+    // Sincroniza sessao (ja autenticada com 2FA) com a Extensao Sonar IG
     const dadosExt = {
       access_token: sessao.access_token,
       email: sessao.user.email,
@@ -980,12 +1077,12 @@ async function inicializarAppLogado(sessao) {
     window.postMessage({ tipo: "SONAR_IG_SYNC_SESSAO", sessao: dadosExt }, window.location.origin);
     await carregarConfigConviteNuvem();
     await carregarDadosOrganizacao();
-    iniciarRealtime();
     if (intervaloAtualizacao) clearInterval(intervaloAtualizacao);
     intervaloAtualizacao = setInterval(() => {
       if (sessaoAtual && orgAtual) carregarDadosOrganizacao();
     }, 4000);
   } catch (err) {
+    if (!sessaoAtual) return;
     document.getElementById("status-worker-texto").textContent = "Conectando ao servidor...";
     setTimeout(() => {
       if (sessaoAtual && !orgAtual) {
@@ -1036,8 +1133,34 @@ document.getElementById("seletor-org").addEventListener("change", async (e) => {
 
 document.getElementById("busca-perfis").addEventListener("input", renderizarPerfis);
 document.getElementById("filtro-perfis").addEventListener("change", renderizarPerfis);
+document.getElementById("filtro-perfis-tipo").addEventListener("change", renderizarPerfis);
 document.getElementById("busca-influs").addEventListener("input", renderizarInfluenciadoras);
 document.getElementById("filtro-influs").addEventListener("change", renderizarInfluenciadoras);
+
+document.getElementById("form-editar-perfil").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!orgAtual) return;
+  const perfilId = Number(document.getElementById("edit-perfil-id").value);
+  const username = document.getElementById("edit-perfil-user").value.trim();
+  const nomeMarca = document.getElementById("edit-perfil-marca").value.trim();
+  const tipo = document.getElementById("edit-perfil-tipo").value;
+  const monitorar = document.getElementById("edit-perfil-monitorar").checked;
+  try {
+    await apiFetch(`/api/perfis/${orgAtual.id}/${perfilId}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        username,
+        nome_marca: nomeMarca,
+        tipo,
+        monitorar,
+      }),
+    });
+    fecharModalEditarPerfil();
+    await carregarDadosOrganizacao();
+  } catch (err) {
+    alert(`Erro ao salvar alteracoes: ${err.message}`);
+  }
+});
 
 document.getElementById("form-busca-custom").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -1076,21 +1199,136 @@ document.getElementById("form-ensinar-ia").addEventListener("submit", async (e) 
   await enfileirarTarefa("influenciadoras", "ensinar_referencias", { boas, ruins, obs, melhoria });
 });
 
+function voltarParaEtapaSenha() {
+  preAuthAtual = null;
+  document.getElementById("form-2fa")?.classList.add("hidden");
+  document.getElementById("form-auth")?.classList.remove("hidden");
+  const fb2 = document.getElementById("twofa-feedback");
+  if (fb2) fb2.textContent = "";
+  const cod = document.getElementById("twofa-codigo");
+  if (cod) cod.value = "";
+}
+
+document.getElementById("btn-voltar-login").addEventListener("click", voltarParaEtapaSenha);
+document.getElementById("btn-copiar-chave-2fa").addEventListener("click", () => {
+  const chave = document.getElementById("twofa-chave-manual").textContent || "";
+  if (chave) {
+    navigator.clipboard?.writeText(chave).catch(() => {});
+    document.getElementById("twofa-feedback").textContent = "Chave manual copiada!";
+  }
+});
+
 document.getElementById("form-auth").addEventListener("submit", async (e) => {
   e.preventDefault();
   const email = document.getElementById("auth-email").value.trim();
-  const password = document.getElementById("auth-senha").value;
+  const senha = document.getElementById("auth-senha").value;
   const feedback = document.getElementById("auth-feedback");
-  feedback.textContent = "Entrando...";
+  feedback.textContent = "Validando credenciais...";
 
-  const { data, error } = await sb.auth.signInWithPassword({ email, password });
-  if (error) {
-    feedback.textContent = `Erro: ${error.message}`;
+  try {
+    const data = await apiFetch("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, senha }),
+    });
+    preAuthAtual = data;
+    feedback.textContent = "";
+    document.getElementById("form-auth").classList.add("hidden");
+    document.getElementById("form-2fa").classList.remove("hidden");
+    document.getElementById("twofa-feedback").textContent = "";
+    document.getElementById("twofa-codigo").value = "";
+
+    const boxSetup = document.getElementById("box-2fa-setup");
+    const boxLogin = document.getElementById("box-2fa-login");
+    if (data.requires_2fa_setup) {
+      boxSetup.classList.remove("hidden");
+      boxLogin.classList.add("hidden");
+      document.getElementById("twofa-qr-img").src = data.qr_code_data_uri;
+      document.getElementById("twofa-chave-manual").textContent = data.chave_manual;
+    } else {
+      boxSetup.classList.add("hidden");
+      boxLogin.classList.remove("hidden");
+      document.getElementById("twofa-email-alvo").textContent = data.email || email;
+    }
+    document.getElementById("twofa-codigo").focus();
+  } catch (err) {
+    feedback.textContent = err.message;
+  }
+});
+
+document.getElementById("form-2fa").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!preAuthAtual?.pre_auth_token) {
+    voltarParaEtapaSenha();
     return;
   }
-  feedback.textContent = "";
-  await inicializarAppLogado(data.session);
+  const codigo = document.getElementById("twofa-codigo").value.trim();
+  const fb = document.getElementById("twofa-feedback");
+  fb.textContent = "Verificando codigo 2FA...";
+
+  try {
+    const sessao = await apiFetch("/api/auth/2fa/verificar", {
+      method: "POST",
+      body: JSON.stringify({
+        pre_auth_token: preAuthAtual.pre_auth_token,
+        codigo,
+      }),
+    });
+    preAuthAtual = null;
+    fb.textContent = "";
+    document.getElementById("auth-senha").value = "";
+    await inicializarAppLogado(sessao);
+  } catch (err) {
+    fb.textContent = err.message;
+  }
 });
+
+async function carregarAdminUsuarios() {
+  if (!ehSuperAdmin) return;
+  try {
+    const data = await apiFetch("/api/admin/usuarios");
+    const usuarios = data.usuarios || [];
+    const tbody = document.getElementById("tabela-admin-users");
+    if (!tbody) return;
+    if (!usuarios.length) {
+      tbody.innerHTML = '<tr><td colspan="3" class="muted">Nenhum usuario cadastrado.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = usuarios
+      .map(
+        (u) => `
+        <tr>
+          <td>${u.email || "-"}</td>
+          <td><span class="badge ${u.totp_enabled ? "concluida" : "pendente"}">${u.totp_enabled ? "2FA Ativo" : "Pendente (1o login)"}</span></td>
+          <td>
+            ${
+              u.totp_enabled
+                ? `<button type="button" class="btn btn-secondary btn-sm" onclick="resetar2FAUsuario('${u.id}', '${u.email}')">Resetar 2FA</button>`
+                : '<span class="muted">Configura ao entrar</span>'
+            }
+          </td>
+        </tr>`
+      )
+      .join("");
+  } catch (err) {
+    const tbody = document.getElementById("tabela-admin-users");
+    if (tbody) tbody.innerHTML = `<tr><td colspan="3" class="muted">Erro: ${err.message}</td></tr>`;
+  }
+}
+
+async function resetar2FAUsuario(userId, email) {
+  if (!confirm(`Resetar o autenticador 2FA de ${email}? No proximo login, o usuario precisara escanear um novo QR Code.`)) {
+    return;
+  }
+  try {
+    await apiFetch(`/api/admin/usuarios/${userId}/resetar-2fa`, { method: "POST" });
+    await carregarAdminUsuarios();
+    alert(`2FA de ${email} resetado com sucesso.`);
+  } catch (err) {
+    alert(`Erro ao resetar 2FA: ${err.message}`);
+  }
+}
+
+window.resetar2FAUsuario = resetar2FAUsuario;
 
 async function carregarAdminOrgs() {
   if (!ehSuperAdmin) return;
@@ -1177,17 +1415,14 @@ document.getElementById("form-admin-user").addEventListener("submit", async (e) 
     document.getElementById("admin-user-email").value = "";
     document.getElementById("admin-user-senha").value = "";
     fb.textContent = `Usuario ${email} criado e vinculado com sucesso!`;
+    await carregarAdminUsuarios();
   } catch (err) {
     fb.textContent = `Erro: ${err.message}`;
   }
 });
 
-document.getElementById("btn-sair").addEventListener("click", async () => {
-  await sb.auth.signOut();
-  sessaoAtual = null;
-  orgAtual = null;
-  document.getElementById("tela-app").classList.add("hidden");
-  document.getElementById("tela-auth").classList.remove("hidden");
+document.getElementById("btn-sair").addEventListener("click", () => {
+  encerrarSessaoUI("");
 });
 
 document.getElementById("form-criar-org").addEventListener("submit", async (e) => {
@@ -1260,8 +1495,8 @@ window.copiarTextoSimples = copiarTextoSimples;
 setTimeout(verificarAvisoExtensao, 1500);
 
 (async () => {
-  const { data } = await sb.auth.getSession();
-  if (data?.session) {
-    await inicializarAppLogado(data.session);
+  const sessaoSalva = carregarSessaoLocal();
+  if (sessaoSalva?.access_token && sessaoSalva?.user?.email) {
+    await inicializarAppLogado(sessaoSalva);
   }
 })();

@@ -94,6 +94,12 @@ Quando o Backend e o Painel Web forem publicados na nuvem, o servico local passa
   - Seletor no menu lateral para alternar entre **Todas as agencias (todos os leads, perfis e tarefas juntos)** ou filtrar uma agencia especifica.
   - Aba exclusiva **Administracao** para criar novas agencias/clientes (plano e modulos), adicionar usuarios ja vinculados a cada agencia (`membro`, `admin` ou `dono`) e bloquear ou reativar acessos com 1 clique.
 
+- **Seguranca reforçada (sem Supabase exposto no HTML + 2FA obrigatorio + bloqueio brute force):**
+  - O frontend (`web/`) e a extensao Chrome nao possuem mais URL nem chave do Supabase; toda autenticacao e operacao passa exclusivamente pelo Backend FastAPI.
+  - **Autenticacao de Dois Fatores (2FA / TOTP) obrigatoria** para todos os usuarios (Google Authenticator, Authy ou Microsoft Authenticator), com QR Code automatico no primeiro login e opcao **Resetar 2FA** na aba Administracao.
+  - **Protecao contra Brute Force:** apos 3 tentativas erradas de senha ou codigo 2FA, o IP e o usuario ficam bloqueados por **5 minutos (300 segundos)** com resposta HTTP 429.
+- **Acesso rapido a Influenciadoras Chamadas:** botao dedicado no menu lateral, na Visao Geral e na aba Influenciadoras para listar todas as influenciadoras ja chamadas (`convidada` + `visitou`).
+- **Clientes do Verificador de Perfis (Carrosseis) com lista editavel:** atalho direto para a lista de clientes/perfis monitorados com filtro por tipo (`marca`, `dono`, `concorrente`), botao 1-clique para abrir o IG ou copiar `@`, e edicao/remocao direta no painel.
 - **Exportacao personalizada de relatorios:** modal para escolher formato (CSV/Excel ou Markdown), grupos/status, nota IA minima, colunas e perfis individuais.
 - **Envio de Convites Assistido (meta 50/dia):** fila das influenciadoras aprovadas com gerador automatico de variacoes de mensagem (variando saudacao, primeiro nome, elogio, proposta e fechamento), contador diario (0/50) e botao 1-clique para copiar a mensagem, abrir o chat DM (`ig.me/m/@perfil`) e marcar automaticamente como `convidada`.
 - **Sincronizacao bidirecional continua (a cada 60 segundos):** o Worker mantem uma conversa automatica constante entre os arquivos Excel/CSV locais, a Planilha Google oficial e o site na nuvem. O que voce roda offline sobe sozinho para o site, e tudo que voce ou a Social Media clica em **Aprovar**, **Convite + Convidar** ou **Reprovar** no site/extensao atualiza automaticamente os `.xlsx`/`.csv` locais e a Planilha Google (sem nunca sobrescrever decisoes humanas ja salvas).

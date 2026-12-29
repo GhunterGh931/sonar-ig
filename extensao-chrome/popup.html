@@ -47,10 +47,11 @@
   <div id="view-login">
     <p>A extensao conecta sozinha quando voce abre o painel Sonar IG ja logado no navegador.</p>
     <button id="btn-abrir-painel" style="margin-bottom:10px;">Conectar automatico pelo Painel</button>
-    <p style="margin-bottom:6px;">Ou entre manualmente abaixo:</p>
+    <p style="margin-bottom:6px;">Ou entre manualmente abaixo (com 2FA):</p>
     <input id="email" type="email" placeholder="E-mail" />
     <input id="senha" type="password" placeholder="Senha" />
-    <button id="btn-entrar" class="sec">Entrar com e-mail e senha</button>
+    <input id="codigo-2fa" type="text" inputmode="numeric" maxlength="6" placeholder="Codigo 2FA (6 digitos)" />
+    <button id="btn-entrar" class="sec">Entrar com senha + 2FA</button>
     <p id="msg" style="margin-top:8px;"></p>
   </div>
   <div id="view-logado" class="hidden">
