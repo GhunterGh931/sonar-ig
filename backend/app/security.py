@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import re
+import secrets
 import threading
 import time
 from typing import Any
@@ -38,6 +39,7 @@ def gerar_token_assinado(payload: dict[str, Any], ttl_segundos: int) -> str:
     agora = int(time.time())
     corpo = {
         **payload,
+        "jti": secrets.token_urlsafe(16),
         "iat": agora,
         "exp": agora + ttl_segundos,
     }
@@ -45,6 +47,52 @@ def gerar_token_assinado(payload: dict[str, Any], ttl_segundos: int) -> str:
     b64 = _b64url_encode(raw)
     sig = hmac.new(_chave_assinatura(), b64.encode("ascii"), hashlib.sha256).digest()
     return f"{b64}.{_b64url_encode(sig)}"
+
+
+class RegistroRevogacaoTokens:
+    """Mantem revogacao real de tokens (logout) e corte por usuario (reset 2FA)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jtis: dict[str, int] = {}
+        self._corte_usuario: dict[str, int] = {}
+
+    def _limpar(self, agora: int) -> None:
+        exp = [k for k, v in self._jtis.items() if v <= agora]
+        for k in exp:
+            self._jtis.pop(k, None)
+
+    def revogar_token(self, jti: str, exp: int) -> None:
+        if not jti:
+            return
+        agora = int(time.time())
+        with self._lock:
+            self._limpar(agora)
+            self._jtis[jti] = max(int(exp), agora + 60)
+
+    def revogar_usuario(self, user_id: str) -> None:
+        if not user_id:
+            return
+        agora = int(time.time())
+        with self._lock:
+            self._corte_usuario[str(user_id)] = agora
+
+    def esta_revogado(self, payload: dict[str, Any]) -> bool:
+        agora = int(time.time())
+        jti = str(payload.get("jti") or "")
+        sub = str(payload.get("sub") or "")
+        iat = int(payload.get("iat") or 0)
+        with self._lock:
+            self._limpar(agora)
+            if jti and jti in self._jtis:
+                return True
+            corte = self._corte_usuario.get(sub)
+            if corte is not None and iat <= corte:
+                return True
+        return False
+
+
+registro_revogacao = RegistroRevogacaoTokens()
 
 
 def validar_token_assinado(token: str, tipo_esperado: str) -> dict[str, Any]:
@@ -60,7 +108,22 @@ def validar_token_assinado(token: str, tipo_esperado: str) -> dict[str, Any]:
         raise ValueError("Tipo de token invalido.")
     if int(payload.get("exp", 0)) < int(time.time()):
         raise ValueError("Token expirado.")
+    if registro_revogacao.esta_revogado(payload):
+        raise ValueError("Token revogado.")
     return payload
+
+
+USERNAME_IG_RE = re.compile(r"^[a-z0-9._]{2,60}$")
+
+
+def sanitizar_username_ig(valor: str) -> str:
+    limpo = (valor or "").strip().lstrip("@").strip("/").lower()
+    if not USERNAME_IG_RE.match(limpo):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Username invalido. Use apenas letras, numeros, ponto e underline (2 a 60 caracteres).",
+        )
+    return limpo
 
 
 def extrair_ip_cliente(request: Request) -> str:

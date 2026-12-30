@@ -1,6 +1,19 @@
 const config = window.SONAR_CONFIG || {};
 const CHAVE_SESSAO = "sonar_ig_sessao_v2";
 
+function esc(valor) {
+  return String(valor ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function escUser(valor) {
+  return String(valor ?? "").replace(/[^a-zA-Z0-9._]/g, "");
+}
+
 const titulos = {
   "visao-geral": "Visao Geral",
   rastreador: "Rastreador IG",
@@ -135,10 +148,10 @@ function renderizarMonitorAoVivo(lista) {
     chipsEl.innerHTML = '<span class="muted">Aguardando primeiro perfil...</span>';
   } else {
     chipsEl.innerHTML = perfisVistos
-      .map(
-        (u) =>
-          `<a class="chip ${u === perfilAtual ? "atual" : ""}" href="https://instagram.com/${u}" target="_blank" rel="noopener">@${u}</a>`
-      )
+      .map((u) => {
+        const uSafe = escUser(u);
+        return `<a class="chip ${u === perfilAtual ? "atual" : ""}" href="https://instagram.com/${uSafe}" target="_blank" rel="noopener">@${esc(uSafe)}</a>`;
+      })
       .join("");
   }
 
@@ -148,7 +161,7 @@ function renderizarMonitorAoVivo(lista) {
   } else {
     feedEl.innerHTML = eventos
       .slice(-8)
-      .map((ev) => `<div>&gt; ${ev}</div>`)
+      .map((ev) => `<div>&gt; ${esc(ev)}</div>`)
       .join("");
     feedEl.scrollTop = feedEl.scrollHeight;
   }
@@ -181,15 +194,15 @@ function renderizarTabelaTarefas(lista) {
     .map(
       (t) => `
       <tr>
-        <td>#${t.id}</td>
-        <td>${t.modulo}</td>
-        <td>${t.tipo_tarefa}</td>
-        <td><span class="badge ${t.status}">${t.status}</span></td>
-        <td class="muted">${t.log_resumo || "Aguardando worker"}</td>
+        <td>#${Number(t.id) || 0}</td>
+        <td>${esc(t.modulo)}</td>
+        <td>${esc(t.tipo_tarefa)}</td>
+        <td><span class="badge ${esc(t.status)}">${esc(t.status)}</span></td>
+        <td class="muted">${esc(t.log_resumo || "Aguardando worker")}</td>
         <td>
           ${
             t.status === "pendente" || t.status === "em_execucao"
-              ? `<button class="btn btn-danger btn-sm" onclick="cancelarTarefa(${t.id})">Cancelar</button>`
+              ? `<button class="btn btn-danger btn-sm" onclick="cancelarTarefa(${Number(t.id)})">Cancelar</button>`
               : "-"
           }
         </td>
@@ -223,26 +236,28 @@ function renderizarPerfis() {
     return;
   }
   tbody.innerHTML = filtrados
-    .map(
-      (p) => `
+    .map((p) => {
+      const uSafe = escUser(p.username);
+      const pid = Number(p.id);
+      return `
       <tr>
-        <td><a href="https://instagram.com/${p.username}" target="_blank" rel="noopener" style="color: var(--text);">@${p.username}</a></td>
-        <td>${p.nome_marca || "-"}</td>
-        <td>${p.tipo}</td>
+        <td><a href="https://instagram.com/${uSafe}" target="_blank" rel="noopener" style="color: var(--text);">@${esc(uSafe)}</a></td>
+        <td>${esc(p.nome_marca || "-")}</td>
+        <td>${esc(p.tipo)}</td>
         <td><span class="badge ${p.monitorar ? "concluida" : "erro"}">${p.monitorar ? "Ativo" : "Pausado"}</span></td>
         <td>
           <div class="actions">
-            <a class="btn btn-secondary btn-sm" href="https://instagram.com/${p.username}" target="_blank" rel="noopener">IG</a>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="copiarTextoRapido('@${p.username}')">Copiar @</button>
-            <button type="button" class="btn btn-sm" onclick="abrirModalEditarPerfil(${p.id})">Editar</button>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="alternarPerfil(${p.id}, ${!p.monitorar})">
+            <a class="btn btn-secondary btn-sm" href="https://instagram.com/${uSafe}" target="_blank" rel="noopener">IG</a>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="copiarTextoRapido('@${uSafe}')">Copiar @</button>
+            <button type="button" class="btn btn-sm" onclick="abrirModalEditarPerfil(${pid})">Editar</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="alternarPerfil(${pid}, ${!p.monitorar})">
               ${p.monitorar ? "Pausar" : "Ativar"}
             </button>
-            <button type="button" class="btn btn-danger btn-sm" onclick="removerPerfil(${p.id}, '${p.username}')">Remover</button>
+            <button type="button" class="btn btn-danger btn-sm" onclick="removerPerfil(${pid}, '${uSafe}')">Remover</button>
           </div>
         </td>
-      </tr>`
-    )
+      </tr>`;
+    })
     .join("");
 }
 
@@ -288,28 +303,30 @@ function renderizarInfluenciadoras() {
   }
   tbody.innerHTML = filtradas
     .slice(0, 500)
-    .map(
-      (i) => `
+    .map((i) => {
+      const uSafe = escUser(i.username);
+      const iid = Number(i.id);
+      return `
       <tr>
         <td>
-          <strong>@${i.username}</strong>
-          ${i.nome ? `<div class="muted">${i.nome}</div>` : ""}
-          ${i.justificativa_ia ? `<div class="muted" style="max-width:320px;">${String(i.justificativa_ia).slice(0, 140)}</div>` : ""}
-          ${i.motivo_descarte ? `<div class="muted" style="color: var(--danger);">Motivo: ${i.motivo_descarte}</div>` : ""}
+          <strong>@${esc(uSafe)}</strong>
+          ${i.nome ? `<div class="muted">${esc(i.nome)}</div>` : ""}
+          ${i.justificativa_ia ? `<div class="muted" style="max-width:320px;">${esc(String(i.justificativa_ia).slice(0, 140))}</div>` : ""}
+          ${i.motivo_descarte ? `<div class="muted" style="color: var(--danger);">Motivo: ${esc(i.motivo_descarte)}</div>` : ""}
         </td>
         <td>${i.seguidores ? Number(i.seguidores).toLocaleString("pt-BR") : "-"}</td>
-        <td>${i.nota_ia ?? "-"}</td>
-        <td><span class="badge ${i.status}">${i.status}</span></td>
+        <td>${i.nota_ia != null ? Number(i.nota_ia) : "-"}</td>
+        <td><span class="badge ${esc(i.status)}">${esc(i.status)}</span></td>
         <td>
           <div class="actions">
-            <a class="btn btn-secondary btn-sm" href="https://instagram.com/${i.username}" target="_blank" rel="noopener">IG</a>
-            <button class="btn btn-ok btn-sm" onclick="decidirInfluenciadora(${i.id}, 'aprovada')">Aprovar</button>
-            <button class="btn btn-sm" onclick="copiarEMarcarConvidada(${i.id})">${i.convite_sugerido ? "Convite + Convidar" : "Marcar Convidada"}</button>
-            <button class="btn btn-danger btn-sm" onclick="decidirInfluenciadora(${i.id}, 'descartada')">Reprovar</button>
+            <a class="btn btn-secondary btn-sm" href="https://instagram.com/${uSafe}" target="_blank" rel="noopener">IG</a>
+            <button class="btn btn-ok btn-sm" onclick="decidirInfluenciadora(${iid}, 'aprovada')">Aprovar</button>
+            <button class="btn btn-sm" onclick="copiarEMarcarConvidada(${iid})">${i.convite_sugerido ? "Convite + Convidar" : "Marcar Convidada"}</button>
+            <button class="btn btn-danger btn-sm" onclick="decidirInfluenciadora(${iid}, 'descartada')">Reprovar</button>
           </div>
         </td>
-      </tr>`
-    )
+      </tr>`;
+    })
     .join("");
 }
 
@@ -1297,12 +1314,12 @@ async function carregarAdminUsuarios() {
       .map(
         (u) => `
         <tr>
-          <td>${u.email || "-"}</td>
+          <td>${esc(u.email || "-")}</td>
           <td><span class="badge ${u.totp_enabled ? "concluida" : "pendente"}">${u.totp_enabled ? "2FA Ativo" : "Pendente (1o login)"}</span></td>
           <td>
             ${
               u.totp_enabled
-                ? `<button type="button" class="btn btn-secondary btn-sm" onclick="resetar2FAUsuario('${u.id}', '${u.email}')">Resetar 2FA</button>`
+                ? `<button type="button" class="btn btn-secondary btn-sm" onclick="resetar2FAUsuario('${esc(u.id)}', '${esc(u.email || "")}')">Resetar 2FA</button>`
                 : '<span class="muted">Configura ao entrar</span>'
             }
           </td>
@@ -1349,12 +1366,12 @@ async function carregarAdminOrgs() {
       .map(
         (o) => `
         <tr>
-          <td>${o.nome}</td>
-          <td>${o.plano}</td>
-          <td>${(o.modulos_ativos || []).join(", ")}</td>
+          <td>${esc(o.nome)}</td>
+          <td>${esc(o.plano)}</td>
+          <td>${esc((o.modulos_ativos || []).join(", "))}</td>
           <td><span class="badge ${o.ativo ? "concluida" : "erro"}">${o.ativo ? "Ativa" : "Bloqueada"}</span></td>
           <td>
-            <button class="btn btn-secondary btn-sm" onclick="alternarStatusOrg('${o.id}', ${!o.ativo})">
+            <button class="btn btn-secondary btn-sm" onclick="alternarStatusOrg('${esc(o.id)}', ${!o.ativo})">
               ${o.ativo ? "Bloquear" : "Reativar"}
             </button>
           </td>
@@ -1421,7 +1438,12 @@ document.getElementById("form-admin-user").addEventListener("submit", async (e) 
   }
 });
 
-document.getElementById("btn-sair").addEventListener("click", () => {
+document.getElementById("btn-sair").addEventListener("click", async () => {
+  try {
+    if (sessaoAtual?.access_token) {
+      await apiFetch("/api/auth/logout", { method: "POST" });
+    }
+  } catch {}
   encerrarSessaoUI("");
 });
 

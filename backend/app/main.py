@@ -3,8 +3,9 @@ import re
 from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import (
     exigir_usuario_autenticado,
@@ -19,24 +20,40 @@ from .security import (
     gerar_qr_code_data_uri,
     gerar_segredo_totp,
     gerar_token_assinado,
+    registro_revogacao,
+    sanitizar_username_ig,
     validar_token_assinado,
     verificar_codigo_totp,
 )
 
-app = FastAPI(title=settings.app_name, version="0.3.0")
+app = FastAPI(title=settings.app_name, version="0.4.0")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(settings.cors_origins),
     allow_origin_regex=r"^(chrome-extension://.*|moz-extension://.*|https://(www\.)?instagram\.com)$",
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Worker-Token"],
 )
+
+MAX_BODY_USUARIO_BYTES = 1 * 1024 * 1024  # 1 MB
+MAX_BODY_WORKER_BYTES = 4 * 1024 * 1024   # 4 MB
 
 
 @app.middleware("http")
-async def adicionar_headers_seguranca(request: Request, call_next):
+async def adicionar_headers_e_limites_seguranca(request: Request, call_next):
+    limite = (
+        MAX_BODY_WORKER_BYTES
+        if request.url.path.startswith("/api/worker/")
+        else MAX_BODY_USUARIO_BYTES
+    )
+    cl = request.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > limite:
+        return JSONResponse(
+            status_code=413,
+            content={"detail": "Payload excede o limite maximo permitido."},
+        )
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -46,67 +63,74 @@ async def adicionar_headers_seguranca(request: Request, call_next):
     return response
 
 
-class LoginRequest(BaseModel):
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class LoginRequest(StrictModel):
     email: str = Field(min_length=5, max_length=120)
     senha: str = Field(min_length=6, max_length=128)
 
 
-class Verificar2FARequest(BaseModel):
+class Verificar2FARequest(StrictModel):
     pre_auth_token: str = Field(min_length=10, max_length=2000)
     codigo: str = Field(min_length=6, max_length=12)
 
 
-class CriarOrgRequest(BaseModel):
+class CriarOrgRequest(StrictModel):
     nome: str = Field(min_length=2, max_length=80)
     plano: str = Field(default="interno", pattern="^(interno|starter|pro|agencia)$")
-    modulos_ativos: list[str] = Field(default_factory=lambda: ["rastreador", "influenciadoras"])
+    modulos_ativos: list[str] = Field(default_factory=lambda: ["rastreador", "influenciadoras"], max_length=5)
 
 
-class AdminCriarUsuarioRequest(BaseModel):
+class AdminCriarUsuarioRequest(StrictModel):
     email: str = Field(min_length=5, max_length=120)
     senha: str = Field(min_length=6, max_length=100)
-    org_id: str
+    org_id: str = Field(min_length=2, max_length=64)
     papel: str = Field(default="membro", pattern="^(dono|admin|membro)$")
 
 
-class AdminAtualizarOrgRequest(BaseModel):
+class AdminAtualizarOrgRequest(StrictModel):
     ativo: bool | None = None
     plano: str | None = Field(default=None, pattern="^(interno|starter|pro|agencia)$")
-    modulos_ativos: list[str] | None = None
+    modulos_ativos: list[str] | None = Field(default=None, max_length=5)
 
 
-class CriarTarefaRequest(BaseModel):
-    org_id: str
+class CriarTarefaRequest(StrictModel):
+    org_id: str = Field(min_length=2, max_length=64)
     modulo: str = Field(pattern="^(rastreador|influenciadoras)$")
     tipo_tarefa: str = Field(min_length=2, max_length=80)
     parametros: dict[str, Any] = Field(default_factory=dict)
 
 
-class CriarPerfilRequest(BaseModel):
+class CriarPerfilRequest(StrictModel):
     username: str = Field(min_length=2, max_length=60)
-    nome_marca: str | None = None
+    nome_marca: str | None = Field(default=None, max_length=120)
     tipo: str = Field(default="marca", pattern="^(marca|dono|concorrente)$")
 
 
-class AtualizarPerfilRequest(BaseModel):
+class AtualizarPerfilRequest(StrictModel):
     username: str | None = Field(default=None, min_length=2, max_length=60)
-    nome_marca: str | None = None
+    nome_marca: str | None = Field(default=None, max_length=120)
     tipo: str | None = Field(default=None, pattern="^(marca|dono|concorrente)$")
     monitorar: bool | None = None
 
 
-class DecidirUsernameRequest(BaseModel):
-    username: str = Field(min_length=2, max_length=80)
+class DecidirUsernameRequest(StrictModel):
+    username: str = Field(min_length=2, max_length=60)
     status: str = Field(pattern="^(sugerida|aprovada|descartada|convidada|visitou)$")
-    motivo_descarte: str | None = None
+    motivo_descarte: str | None = Field(default=None, max_length=300)
 
 
-class ConfigConviteRequest(BaseModel):
+class ConfigConviteRequest(StrictModel):
     mensagem_oficial: str = Field(min_length=5, max_length=3000)
-    marca: str = "Cheirin Bão"
-    oferta: str = "nossa campanha de Natal, que vai dar um BYD 0KM de presente! 🎄🚗"
-    voucher: str = "R$ 150"
-    whatsapp: str = "(35) 99885-5589"
+    marca: str = Field(default="Cheirin Bão", max_length=120)
+    oferta: str = Field(
+        default="nossa campanha de Natal, que vai dar um BYD 0KM de presente! 🎄🚗",
+        max_length=400,
+    )
+    voucher: str = Field(default="R$ 150", max_length=60)
+    whatsapp: str = Field(default="(35) 99885-5589", max_length=40)
 
 
 MENSAGEM_CONVITE_PADRAO = "\n\n".join(
@@ -158,49 +182,49 @@ def _ler_config_convite(sb: Any, org_id: str) -> dict[str, Any]:
     }
 
 
-class AtualizarInfluenciadoraRequest(BaseModel):
+class AtualizarInfluenciadoraRequest(StrictModel):
     status: str = Field(pattern="^(sugerida|aprovada|descartada|convidada|visitou)$")
-    motivo_descarte: str | None = None
+    motivo_descarte: str | None = Field(default=None, max_length=300)
 
 
 class WorkerHeartbeatRequest(BaseModel):
     worker_id: str = Field(min_length=2, max_length=100)
-    org_id: str | None = None
+    org_id: str | None = Field(default=None, max_length=64)
     nome_maquina: str = Field(min_length=1, max_length=120)
-    sistema_operacional: str = "desconhecido"
+    sistema_operacional: str = Field(default="desconhecido", max_length=80)
     status: str = Field(default="online", pattern="^(online|ocupado|pausado|offline)$")
     detalhes: dict[str, Any] = Field(default_factory=dict)
 
 
 class WorkerProgressoRequest(BaseModel):
     progresso: int = Field(default=10, ge=0, le=100)
-    log_resumo: str = ""
+    log_resumo: str = Field(default="", max_length=500)
     resultado: dict[str, Any] = Field(default_factory=dict)
 
 
 class WorkerConcluirRequest(BaseModel):
     status: str = Field(pattern="^(concluida|erro)$")
     progresso: int = Field(default=100, ge=0, le=100)
-    log_resumo: str = ""
+    log_resumo: str = Field(default="", max_length=1000)
     resultado: dict[str, Any] = Field(default_factory=dict)
 
 
 class WorkerInfluenciadoraItem(BaseModel):
-    username: str = Field(min_length=2, max_length=80)
-    nome: str | None = None
-    seguidores: int | None = None
-    mediana_views: int | None = None
+    username: str = Field(min_length=2, max_length=60)
+    nome: str | None = Field(default=None, max_length=160)
+    seguidores: int | None = Field(default=None, ge=0, le=500_000_000)
+    mediana_views: int | None = Field(default=None, ge=0, le=500_000_000)
     nota_ia: int | None = Field(default=None, ge=0, le=100)
-    justificativa_ia: str | None = None
-    convite_sugerido: str | None = None
+    justificativa_ia: str | None = Field(default=None, max_length=2000)
+    convite_sugerido: str | None = Field(default=None, max_length=3000)
     status: str | None = Field(default=None, pattern="^(sugerida|aprovada|descartada|convidada|visitou)$")
-    motivo_descarte: str | None = None
-    origem: str = "hibrido"
+    motivo_descarte: str | None = Field(default=None, max_length=300)
+    origem: str = Field(default="hibrido", max_length=40)
 
 
 class WorkerLoteInfluenciadorasRequest(BaseModel):
-    org_id: str
-    itens: list[WorkerInfluenciadoraItem] = Field(default_factory=list)
+    org_id: str = Field(min_length=2, max_length=64)
+    itens: list[WorkerInfluenciadoraItem] = Field(default_factory=list, max_length=500)
 
 
 def _eh_super_admin(usuario: dict[str, Any]) -> bool:
@@ -395,6 +419,14 @@ def auth_verificar_2fa(body: Verificar2FARequest, request: Request) -> dict[str,
     }
 
 
+@app.post("/api/auth/logout")
+def auth_logout(
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    registro_revogacao.revogar_token(usuario.get("jti", ""), int(usuario.get("exp") or 0))
+    return {"ok": True}
+
+
 @app.get("/api/me")
 def me(usuario: dict[str, Any] = Depends(exigir_usuario_autenticado)) -> dict[str, Any]:
     sb = get_supabase()
@@ -573,6 +605,7 @@ def admin_resetar_2fa_usuario(
     meta.pop("totp_secret", None)
     meta.pop("totp_pending_secret", None)
     sb.auth.admin.update_user_by_id(user_id, {"app_metadata": meta})
+    registro_revogacao.revogar_usuario(user_id)
     return {"ok": True, "user_id": user_id}
 
 
@@ -683,13 +716,7 @@ def atualizar_perfil(
     if body.monitorar is not None:
         patch["monitorar"] = body.monitorar
     if body.username is not None:
-        user_limpo = body.username.strip().lstrip("@").lower()
-        if not user_limpo or " " in user_limpo:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Username invalido.",
-            )
-        patch["username"] = user_limpo
+        patch["username"] = sanitizar_username_ig(body.username)
     if body.nome_marca is not None:
         patch["nome_marca"] = body.nome_marca.strip() or None
     if body.tipo is not None:
@@ -731,7 +758,7 @@ def adicionar_perfil(
             detail="Selecione uma agencia especifica no menu para adicionar perfil.",
         )
     _garantir_membro(sb, org_id, usuario)
-    username = body.username.strip().lstrip("@").lower()
+    username = sanitizar_username_ig(body.username)
     res = (
         sb.table("perfis_monitorados")
         .upsert(
@@ -891,7 +918,7 @@ def decidir_influenciadora_por_username(
 ) -> dict[str, Any]:
     sb = get_supabase()
     _garantir_membro(sb, org_id, usuario)
-    user = body.username.strip().lstrip("@").lower()
+    user = sanitizar_username_ig(body.username)
 
     target_org = org_id
     if target_org == "todas":

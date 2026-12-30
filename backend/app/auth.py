@@ -41,6 +41,8 @@ def exigir_usuario_autenticado(
             "id": str(payload["sub"]),
             "email": str(payload["email"]).strip().lower(),
             "mfa": True,
+            "jti": str(payload.get("jti") or ""),
+            "exp": int(payload.get("exp") or 0),
         }
     except Exception as exc:
         raise HTTPException(

@@ -25,7 +25,7 @@ class Settings:
     login_bloqueio_segundos: int = int(os.getenv("LOGIN_BLOQUEIO_SEGUNDOS", "300"))
     sessao_ttl_segundos: int = int(os.getenv("SESSAO_TTL_SEGUNDOS", "43200"))
     gsheet_webapp_url: str = os.getenv("GSHEET_WEBAPP_URL", "").strip()
-    gsheet_webapp_key: str = os.getenv("GSHEET_WEBAPP_KEY", "cheirinbao-2026").strip()
+    gsheet_webapp_key: str = os.getenv("GSHEET_WEBAPP_KEY", "").strip()
     super_admin_emails: tuple[str, ...] = tuple(
         email.strip().lower()
         for email in os.getenv("SUPER_ADMIN_EMAILS", "gabriel.gf931@gmail.com").split(",")
