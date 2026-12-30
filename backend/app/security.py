@@ -507,3 +507,219 @@ def autenticar_senha_supabase(email: str, senha: str) -> dict[str, Any] | None:
         "email": (user.get("email") or email).strip().lower(),
         "app_metadata": user.get("app_metadata") or {},
     }
+
+
+# =============================================================================
+# AUDITORIA COMPLETA DE IPS, REDE, DISPOSITIVO E TENTATIVAS DE ACESSO
+# =============================================================================
+
+FERRAMENTAS_AUTOMACAO_RE = re.compile(
+    r"(sqlmap|nikto|nmap|masscan|gobuster|dirbuster|ffuf|wfuzz|burp|owasp|zaproxy|"
+    r"nuclei|hydra|medusa|curl/|wget/|python-requests|python-httpx|aiohttp|urllib|"
+    r"go-http-client|postmanruntime|insomnia|axios/|node-fetch|undici|"
+    r"headlesschrome|playwright|puppeteer|selenium|phantomjs|scrapy)",
+    re.IGNORECASE,
+)
+
+
+def classificar_user_agent(ua: str) -> dict[str, Any]:
+    s = (ua or "").strip()
+    sl = s.lower()
+    eh_ferramenta = bool(FERRAMENTAS_AUTOMACAO_RE.search(s)) or not s
+
+    if "windows" in sl:
+        so = "Windows"
+    elif "android" in sl:
+        so = "Android"
+    elif "iphone" in sl or "ipad" in sl or "ios" in sl:
+        so = "iOS"
+    elif "mac os x" in sl or "macintosh" in sl:
+        so = "macOS"
+    elif "linux" in sl:
+        so = "Linux"
+    else:
+        so = "Outro/Script"
+
+    if eh_ferramenta and so == "Outro/Script":
+        m = FERRAMENTAS_AUTOMACAO_RE.search(s)
+        navegador = f"Script/Bot ({m.group(1)})" if m else "Sem User-Agent"
+    elif "edg/" in sl:
+        navegador = "Edge"
+    elif "opr/" in sl or "opera" in sl:
+        navegador = "Opera"
+    elif "chrome/" in sl and "chromium" not in sl:
+        navegador = "Chrome"
+    elif "firefox/" in sl:
+        navegador = "Firefox"
+    elif "safari/" in sl:
+        navegador = "Safari"
+    else:
+        navegador = s[:40] if s else "Desconhecido"
+
+    tipo_disp = (
+        "Automacao/CLI"
+        if eh_ferramenta
+        else ("Mobile" if so in ("Android", "iOS") or "mobile" in sl else "Desktop")
+    )
+    return {
+        "sistema_operacional": so,
+        "navegador": navegador,
+        "tipo_dispositivo": tipo_disp,
+        "eh_automacao_ou_ferramenta": eh_ferramenta,
+    }
+
+
+def extrair_contexto_requisicao(request: Request, telemetria_cliente: dict[str, Any] | None = None) -> dict[str, Any]:
+    hdr = request.headers
+    ip_real = extrair_ip_cliente(request)
+    cf_ip = (hdr.get("cf-connecting-ip") or "").strip() or None
+    xff = (hdr.get("x-forwarded-for") or "").strip()[:300] or None
+    x_real = (hdr.get("x-real-ip") or "").strip()[:80] or None
+
+    primeiro_xff = xff.split(",")[0].strip() if xff else None
+    spoofing_xff = bool(cf_ip and primeiro_xff and primeiro_xff != cf_ip)
+
+    cf_ray = (hdr.get("cf-ray") or "").strip()[:64] or None
+    datacenter_pop = cf_ray.split("-")[-1] if (cf_ray and "-" in cf_ray) else None
+
+    pais = (hdr.get("cf-ipcountry") or hdr.get("x-vercel-ip-country") or "").strip()[:10] or None
+    cidade = (hdr.get("cf-ipcity") or hdr.get("x-vercel-ip-city") or "").strip()[:80] or None
+    regiao = (hdr.get("cf-region") or hdr.get("x-vercel-ip-country-region") or "").strip()[:80] or None
+    fuso_rede = (hdr.get("cf-timezone") or hdr.get("x-vercel-ip-timezone") or "").strip()[:80] or None
+
+    ua = (hdr.get("user-agent") or "").strip()[:500]
+    info_ua = classificar_user_agent(ua)
+    origem = (hdr.get("origin") or hdr.get("referer") or "").strip()[:250] or None
+
+    detalhes: dict[str, Any] = {
+        **info_ua,
+        "ip_cloudflare": cf_ip,
+        "ip_socket": request.client.host if (request.client and request.client.host) else None,
+        "x_forwarded_for": xff,
+        "x_real_ip": x_real,
+        "spoofing_xff_detectado": spoofing_xff,
+        "pais": pais,
+        "cidade": cidade,
+        "regiao": regiao,
+        "fuso_rede": fuso_rede,
+        "cf_ray": cf_ray,
+        "datacenter_edge": datacenter_pop,
+        "accept_language": (hdr.get("accept-language") or "").strip()[:160] or None,
+        "sec_ch_ua": (hdr.get("sec-ch-ua") or "").strip()[:200] or None,
+        "sec_ch_ua_platform": (hdr.get("sec-ch-ua-platform") or "").strip()[:80] or None,
+        "sec_ch_ua_mobile": (hdr.get("sec-ch-ua-mobile") or "").strip()[:20] or None,
+        "sec_fetch_site": (hdr.get("sec-fetch-site") or "").strip()[:40] or None,
+        "sec_fetch_mode": (hdr.get("sec-fetch-mode") or "").strip()[:40] or None,
+        "sec_fetch_dest": (hdr.get("sec-fetch-dest") or "").strip()[:40] or None,
+        "referer": (hdr.get("referer") or "").strip()[:300] or None,
+        "host_alvo": (hdr.get("host") or "").strip()[:120] or None,
+        "protocolo": (hdr.get("x-forwarded-proto") or request.url.scheme or "").strip()[:20],
+        "query_params_nomes": list(request.query_params.keys())[:20],
+    }
+    if telemetria_cliente:
+        detalhes["telemetria_navegador"] = telemetria_cliente
+
+    # Remove chaves None para economizar espaco mantendo 100% do que veio preenchido
+    detalhes_limpos = {k: v for k, v in detalhes.items() if v is not None and v != []}
+
+    return {
+        "ip": ip_real,
+        "pais": pais,
+        "metodo": request.method[:12],
+        "rota": str(request.url.path)[:200],
+        "user_agent": ua or None,
+        "origem": origem,
+        "detalhes": detalhes_limpos,
+    }
+
+
+class _LimitadorLogsAuditoria:
+    """
+    Impede Log Flooding DoS (ex.: scanner disparando 10.000 erros 401/404 por minuto),
+    garantindo gravacao das primeiras ocorrencias de cada IP e throttle de sessao ativa.
+    """
+
+    def __init__(self, max_por_ip_minuto: int = 25, intervalo_sessao_seg: int = 900) -> None:
+        self.max_por_ip_minuto = max_por_ip_minuto
+        self.intervalo_sessao_seg = intervalo_sessao_seg
+        self._lock = threading.Lock()
+        self._ip_eventos: dict[str, list[float]] = {}
+        self._sessao_vista: dict[str, float] = {}
+
+    def autorizar_gravacao(self, ip: str, evento: str, jti_sessao: str | None = None) -> bool:
+        agora = time.time()
+        with self._lock:
+            if len(self._ip_eventos) > 5000:
+                self._ip_eventos.clear()
+            if len(self._sessao_vista) > 5000:
+                self._sessao_vista.clear()
+
+            if evento == "sessao_ativa_painel" and jti_sessao:
+                ultimo = self._sessao_vista.get(jti_sessao, 0.0)
+                if agora - ultimo < self.intervalo_sessao_seg:
+                    return False
+                self._sessao_vista[jti_sessao] = agora
+                return True
+
+            hist = [t for t in self._ip_eventos.get(ip, []) if agora - t <= 60.0]
+            if len(hist) >= self.max_por_ip_minuto:
+                return False
+            hist.append(agora)
+            self._ip_eventos[ip] = hist
+            return True
+
+
+limitador_logs_auditoria = _LimitadorLogsAuditoria()
+
+
+def registrar_log_acesso(
+    sb: Any,
+    request: Request,
+    *,
+    evento: str,
+    sucesso: bool,
+    status_http: int,
+    email_tentado: str | None = None,
+    user_id: str | None = None,
+    motivo: str | None = None,
+    telemetria_cliente: dict[str, Any] | None = None,
+    jti_sessao: str | None = None,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    """
+    Persiste tentativa ou acesso na tabela seguranca_logs_acesso sem nunca salvar senha ou token
+    e sem derrubar a requisicao principal caso a tabela ainda nao exista.
+    """
+    try:
+        ctx = extrair_contexto_requisicao(request, telemetria_cliente=telemetria_cliente)
+        if not limitador_logs_auditoria.autorizar_gravacao(ctx["ip"], evento, jti_sessao=jti_sessao):
+            return
+        # Marca no state da request para o middleware nao duplicar o registro
+        request.state.auditoria_registrada = True
+
+        detalhes = ctx["detalhes"]
+        if extra:
+            detalhes.update(extra)
+
+        email_limpo = (email_tentado or "").strip().lower()[:120] or None
+        uid_valido = user_id if eh_uuid_valido(user_id) else None
+
+        sb.table("seguranca_logs_acesso").insert(
+            {
+                "evento": evento[:80],
+                "sucesso": bool(sucesso),
+                "status_http": int(status_http),
+                "ip": ctx["ip"][:80],
+                "pais": ctx["pais"],
+                "email_tentado": email_limpo,
+                "user_id": uid_valido,
+                "metodo": ctx["metodo"],
+                "rota": ctx["rota"],
+                "user_agent": ctx["user_agent"],
+                "origem": ctx["origem"],
+                "motivo": (motivo or "").strip()[:300] or None,
+                "detalhes": detalhes,
+            }
+        ).execute()
+    except Exception:
+        pass

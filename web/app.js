@@ -1089,6 +1089,7 @@ async function inicializarAppLogado(sessao) {
       document.getElementById("usuario-atual").textContent = `Gerente Geral: ${sessao.user.email}`;
       carregarAdminOrgs();
       carregarAdminUsuarios();
+      carregarLogsAcesso();
     }
 
     if (!listaOrgs.length) {
@@ -1273,6 +1274,24 @@ document.getElementById("btn-copiar-chave-2fa").addEventListener("click", () => 
   }
 });
 
+function coletarTelemetriaCliente() {
+  try {
+    return {
+      fuso_horario: Intl.DateTimeFormat().resolvedOptions().timeZone || null,
+      tela: window.screen ? `${window.screen.width}x${window.screen.height}` : null,
+      viewport: `${window.innerWidth || 0}x${window.innerHeight || 0}`,
+      idioma: navigator.language || null,
+      idiomas: Array.isArray(navigator.languages) ? navigator.languages.slice(0, 5) : null,
+      plataforma: navigator.platform || null,
+      nucleos_cpu: typeof navigator.hardwareConcurrency === "number" ? navigator.hardwareConcurrency : null,
+      memoria_gb: typeof navigator.deviceMemory === "number" ? navigator.deviceMemory : null,
+      touch_points: typeof navigator.maxTouchPoints === "number" ? navigator.maxTouchPoints : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 document.getElementById("form-auth").addEventListener("submit", async (e) => {
   e.preventDefault();
   const email = document.getElementById("auth-email").value.trim();
@@ -1283,7 +1302,7 @@ document.getElementById("form-auth").addEventListener("submit", async (e) => {
   try {
     const data = await apiFetch("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify({ email, senha }),
+      body: JSON.stringify({ email, senha, telemetria: coletarTelemetriaCliente() }),
     });
     preAuthAtual = data;
     feedback.textContent = "";
@@ -1326,6 +1345,7 @@ document.getElementById("form-2fa").addEventListener("submit", async (e) => {
       body: JSON.stringify({
         pre_auth_token: preAuthAtual.pre_auth_token,
         codigo,
+        telemetria: coletarTelemetriaCliente(),
       }),
     });
     preAuthAtual = null;
@@ -1384,6 +1404,143 @@ async function resetar2FAUsuario(userId, email) {
 }
 
 window.resetar2FAUsuario = resetar2FAUsuario;
+
+let cacheLogsAcesso = [];
+
+async function carregarLogsAcesso() {
+  if (!ehSuperAdmin) return;
+  const tbody = document.getElementById("tabela-logs-acesso");
+  if (!tbody) return;
+  const apenasFalhas = document.getElementById("filtro-logs-acesso")?.value === "falhas";
+  const busca = (document.getElementById("busca-logs-acesso")?.value || "").trim();
+  try {
+    const qs = new URLSearchParams({
+      limite: "150",
+      apenas_falhas: apenasFalhas ? "true" : "false",
+    });
+    if (busca) qs.set("busca", busca);
+    const data = await apiFetch(`/api/admin/logs-acesso?${qs.toString()}`);
+    cacheLogsAcesso = data.logs || [];
+    const res = data.resumo || {};
+
+    const elTot = document.getElementById("kpi-logs-total");
+    const elFal = document.getElementById("kpi-logs-falhas");
+    const elIps = document.getElementById("kpi-logs-ips");
+    const elBot = document.getElementById("kpi-logs-bots");
+    if (elTot) elTot.textContent = String(res.exibidos ?? cacheLogsAcesso.length);
+    if (elFal) elFal.textContent = String(res.falhas ?? 0);
+    if (elIps) elIps.textContent = String(res.ips_unicos ?? 0);
+    if (elBot) elBot.textContent = String(res.automacoes_ou_bots ?? 0);
+
+    if (!cacheLogsAcesso.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="muted">Nenhum registro de acesso encontrado para este filtro.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = cacheLogsAcesso
+      .map((l, idx) => {
+        const dt = l.criado_em ? new Date(l.criado_em).toLocaleString("pt-BR") : "-";
+        const det = l.detalhes || {};
+        const tel = det.telemetria_navegador || {};
+        const localTxt = [l.pais || det.pais, det.cidade, det.datacenter_edge]
+          .filter(Boolean)
+          .join(" · ");
+        const dispTxt = [
+          det.sistema_operacional,
+          det.navegador,
+          tel.tela,
+          tel.fuso_horario || det.fuso_rede,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        const badgeCls = l.sucesso ? "concluida" : "erro";
+        const alertaXff = det.spoofing_xff_detectado
+          ? `<div class="muted" style="color: var(--warning);">XFF falso: ${esc(det.x_forwarded_for || "")}</div>`
+          : "";
+        const alertaBot = det.eh_automacao_ou_ferramenta
+          ? `<span class="badge erro" style="margin-right:4px;">BOT/SCRIPT</span>`
+          : "";
+        return `
+        <tr>
+          <td class="muted">${esc(dt)}</td>
+          <td>
+            <span class="badge ${badgeCls}">${esc(l.evento)} (${Number(l.status_http) || 0})</span>
+            ${l.motivo ? `<div class="muted" style="max-width:220px;">${esc(l.motivo)}</div>` : ""}
+          </td>
+          <td>
+            <strong>${esc(l.ip || "-")}</strong>
+            ${localTxt ? `<div class="muted">${esc(localTxt)}</div>` : ""}
+            ${alertaXff}
+          </td>
+          <td>
+            ${l.email_tentado ? `<div><strong>${esc(l.email_tentado)}</strong></div>` : ""}
+            <div class="muted">${esc(l.metodo || "")} ${esc(l.rota || "")}</div>
+          </td>
+          <td>
+            <div>${alertaBot}${esc(dispTxt || l.user_agent || "-")}</div>
+            ${l.origem ? `<div class="muted">${esc(l.origem)}</div>` : ""}
+          </td>
+          <td>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="verDetalheLog(${Number(idx)})">Ver tudo</button>
+          </td>
+        </tr>`;
+      })
+      .join("");
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="6" class="muted">Erro ao carregar auditoria: ${esc(err.message)}</td></tr>`;
+  }
+}
+
+function verDetalheLog(idx) {
+  const item = cacheLogsAcesso[idx];
+  if (!item) return;
+  const pre = document.getElementById("detalhe-log-json");
+  if (pre) pre.textContent = JSON.stringify(item, null, 2);
+  document.getElementById("modal-detalhe-log")?.classList.remove("hidden");
+}
+
+function fecharModalDetalheLog() {
+  document.getElementById("modal-detalhe-log")?.classList.add("hidden");
+}
+
+function exportarLogsAcessoCSV() {
+  if (!cacheLogsAcesso.length) {
+    alert("Nenhum log carregado para exportar.");
+    return;
+  }
+  const cab = ["Data_Hora", "Evento", "Sucesso", "HTTP", "IP", "Pais", "Email_Tentado", "Metodo", "Rota", "Motivo", "User_Agent", "Detalhes_JSON"];
+  const linhas = [cab.map(_csvCelula).join(";")];
+  for (const l of cacheLogsAcesso) {
+    linhas.push(
+      [
+        l.criado_em || "",
+        l.evento || "",
+        l.sucesso ? "SIM" : "NAO",
+        l.status_http ?? "",
+        l.ip || "",
+        l.pais || "",
+        l.email_tentado || "",
+        l.metodo || "",
+        l.rota || "",
+        l.motivo || "",
+        l.user_agent || "",
+        JSON.stringify(l.detalhes || {}),
+      ]
+        .map(_csvCelula)
+        .join(";")
+    );
+  }
+  const dataStr = new Date().toISOString().slice(0, 10);
+  _baixarArquivo(`sonar-ig-auditoria-ips-${dataStr}.csv`, "\uFEFF" + linhas.join("\r\n"), "text/csv;charset=utf-8;");
+}
+
+document.getElementById("filtro-logs-acesso")?.addEventListener("change", carregarLogsAcesso);
+document.getElementById("busca-logs-acesso")?.addEventListener("change", carregarLogsAcesso);
+
+window.carregarLogsAcesso = carregarLogsAcesso;
+window.verDetalheLog = verDetalheLog;
+window.fecharModalDetalheLog = fecharModalDetalheLog;
+window.exportarLogsAcessoCSV = exportarLogsAcessoCSV;
 
 async function carregarAdminOrgs() {
   if (!ehSuperAdmin) return;

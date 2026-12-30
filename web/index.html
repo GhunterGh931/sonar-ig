@@ -504,7 +504,7 @@
             <h2>Criar Usuario e Liberar Acesso</h2>
             <form id="form-admin-user" class="form-stack">
               <input id="admin-user-email" type="email" placeholder="E-mail do usuario" required />
-              <input id="admin-user-senha" type="password" placeholder="Senha inicial (minimo 6)" minlength="6" required />
+              <input id="admin-user-senha" type="password" placeholder="Senha inicial (minimo 12 caracteres)" minlength="12" required />
               <select id="admin-user-org" required></select>
               <select id="admin-user-papel">
                 <option value="membro">Papel: Membro</option>
@@ -555,8 +555,74 @@
             </table>
           </div>
         </div>
+
+        <div class="card">
+          <div class="topbar">
+            <div>
+              <h2>Auditoria de IPs, Acessos e Tentativas</h2>
+              <p class="muted">Registra IP real (Cloudflare), tentativas de IP falso (XFF), pais, datacenter, navegador/script, resolucao, fuso e rota tentada.</p>
+            </div>
+            <div class="inline-form">
+              <input id="busca-logs-acesso" type="text" placeholder="Filtrar IP, e-mail, pais, rota..." />
+              <select id="filtro-logs-acesso">
+                <option value="todos">Todos os acessos</option>
+                <option value="falhas">So falhas e bloqueios</option>
+              </select>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="carregarLogsAcesso()">Atualizar</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="exportarLogsAcessoCSV()">Exportar CSV</button>
+            </div>
+          </div>
+
+          <div class="stats-grid" style="margin-top: 10px;">
+            <div class="stat-card">
+              <span class="muted">Registros</span>
+              <strong id="kpi-logs-total">0</strong>
+            </div>
+            <div class="stat-card">
+              <span class="muted">Falhas / Bloqueios</span>
+              <strong id="kpi-logs-falhas">0</strong>
+            </div>
+            <div class="stat-card">
+              <span class="muted">IPs Unicos</span>
+              <strong id="kpi-logs-ips">0</strong>
+            </div>
+            <div class="stat-card">
+              <span class="muted">Scripts / Bots</span>
+              <strong id="kpi-logs-bots">0</strong>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Data / Hora</th>
+                  <th>Evento</th>
+                  <th>IP / Rede</th>
+                  <th>E-mail / Rota</th>
+                  <th>Dispositivo / Origem</th>
+                  <th>Ficha</th>
+                </tr>
+              </thead>
+              <tbody id="tabela-logs-acesso">
+                <tr><td colspan="6" class="muted">Carregando registros de acesso...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </section>
     </main>
+  </div>
+
+  <!-- Modal Ficha Completa de IP / Tentativa de Acesso -->
+  <div id="modal-detalhe-log" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width: 640px;">
+      <div class="topbar">
+        <h2>Ficha Completa do Acesso / Tentativa</h2>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="fecharModalDetalheLog()">Fechar</button>
+      </div>
+      <pre id="detalhe-log-json" class="secret-code" style="max-height: 440px; overflow: auto; white-space: pre-wrap; letter-spacing: normal;"></pre>
+    </div>
   </div>
 
   <!-- Modal Editar Cliente / Perfil Monitorado -->

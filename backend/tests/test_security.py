@@ -369,6 +369,7 @@ class TestAuditoriaCompletaSonarIG(unittest.TestCase):
         main_mod.controle_brute_force = sec_mod.ControleBruteForce(max_tentativas=3, bloqueio_segundos=300)
         sec_mod.registro_revogacao = sec_mod.RegistroRevogacaoTokens()
         main_mod.registro_revogacao = sec_mod.registro_revogacao
+        sec_mod.limitador_logs_auditoria = sec_mod._LimitadorLogsAuditoria()
 
         self.app = main_mod.criar_app(self.test_settings)
         self.client = TestClient(self.app)
@@ -1031,6 +1032,75 @@ class TestAuditoriaCompletaSonarIG(unittest.TestCase):
         self.assertEqual(sync_bidirecional._numero_int("12,5k"), 12500)
         self.assertEqual(sync_bidirecional._numero_int("1,2 mi"), 1200000)
         self.assertEqual(sync_bidirecional._numero_int("12.345"), 12345)
+
+    def test_auditoria_captura_ip_pais_spoofing_e_telemetria(self) -> None:
+        r_falha = self.client.post(
+            "/api/auth/login",
+            json={
+                "email": "invasor@teste.com",
+                "senha": "SenhaSuperSecretaTentada123",
+                "telemetria": {
+                    "fuso_horario": "Europe/Moscow",
+                    "tela": "1920x1080",
+                    "idioma": "ru-RU",
+                    "plataforma": "Win32",
+                    "nucleos_cpu": 8,
+                },
+            },
+            headers={
+                "CF-Connecting-IP": "185.220.101.45",
+                "X-Forwarded-For": "127.0.0.1",
+                "CF-IPCountry": "DE",
+                "CF-Ray": "89abcdef1234-FRA",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0",
+                "Accept-Language": "ru-RU,ru;q=0.9",
+            },
+        )
+        self.assertEqual(r_falha.status_code, 401)
+        logs = self.fake_sb.tables.get("seguranca_logs_acesso", [])
+        self.assertEqual(len(logs), 1)
+        reg = logs[0]
+        self.assertEqual(reg["evento"], "login_senha_falha")
+        self.assertFalse(reg["sucesso"])
+        self.assertEqual(reg["ip"], "185.220.101.45")
+        self.assertEqual(reg["pais"], "DE")
+        self.assertEqual(reg["email_tentado"], "invasor@teste.com")
+        self.assertTrue(reg["detalhes"]["spoofing_xff_detectado"])
+        self.assertEqual(reg["detalhes"]["datacenter_edge"], "FRA")
+        self.assertEqual(reg["detalhes"]["telemetria_navegador"]["fuso_horario"], "Europe/Moscow")
+        # Garante que a senha NUNCA aparece em nenhum campo do log
+        self.assertNotIn("SenhaSuperSecretaTentada123", str(reg))
+
+    def test_auditoria_detecta_bot_sem_token_e_lista_no_admin(self) -> None:
+        r_bot = self.client.get(
+            "/api/influenciadoras/todas",
+            headers={
+                "CF-Connecting-IP": "198.51.100.250",
+                "CF-IPCountry": "US",
+                "User-Agent": "python-requests/2.32.3",
+            },
+        )
+        self.assertEqual(r_bot.status_code, 401)
+
+        tok_admin, _ = self._login_completo("gabriel.gf931@gmail.com", "SenhaForte!123", ip="198.51.100.1")
+        r_lista = self.client.get(
+            "/api/admin/logs-acesso?apenas_falhas=true&busca=198.51.100.250",
+            headers={"Authorization": f"Bearer {tok_admin}"},
+        )
+        self.assertEqual(r_lista.status_code, 200)
+        dados = r_lista.json()
+        self.assertEqual(len(dados["logs"]), 1)
+        self.assertEqual(dados["logs"][0]["evento"], "acesso_negado_401")
+        self.assertTrue(dados["logs"][0]["detalhes"]["eh_automacao_ou_ferramenta"])
+        self.assertGreaterEqual(dados["resumo"]["automacoes_ou_bots"], 1)
+
+    def test_membro_comum_nao_acessa_logs_auditoria(self) -> None:
+        tok_maria, _ = self._login_completo("maria@agencia.com", "SenhaMaria!123", ip="198.51.100.2")
+        r = self.client.get(
+            "/api/admin/logs-acesso",
+            headers={"Authorization": f"Bearer {tok_maria}"},
+        )
+        self.assertEqual(r.status_code, 403)
 
 
 if __name__ == "__main__":

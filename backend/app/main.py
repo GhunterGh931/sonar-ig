@@ -30,6 +30,7 @@ from .security import (
     limpar_totp_legado_app_metadata,
     neutralizar_formula_planilha,
     obter_estado_2fa_banco,
+    registrar_log_acesso,
     registrar_sessao_banco,
     registro_revogacao,
     sanitizar_username_ig,
@@ -98,6 +99,15 @@ class _LimitePayloadESegurancaMiddleware:
             if k.lower() == b"content-length":
                 try:
                     if int(v.decode("ascii")) > limite:
+                        if settings.supabase_configurado:
+                            registrar_log_acesso(
+                                get_supabase(),
+                                Request(scope),
+                                evento="payload_excedido_413",
+                                sucesso=False,
+                                status_http=413,
+                                motivo="Content-Length acima do limite permitido.",
+                            )
                         resp = JSONResponse(
                             status_code=413,
                             content={"detail": "Payload excede o limite maximo permitido."},
@@ -113,6 +123,7 @@ class _LimitePayloadESegurancaMiddleware:
                     return
 
         bytes_recebidos = 0
+        status_resposta = 200
 
         async def receive_com_limite() -> dict[str, Any]:
             nonlocal bytes_recebidos
@@ -128,7 +139,9 @@ class _LimitePayloadESegurancaMiddleware:
             return mensagem
 
         async def send_com_headers(mensagem: dict[str, Any]) -> None:
+            nonlocal status_resposta
             if mensagem.get("type") == "http.response.start":
+                status_resposta = int(mensagem.get("status") or 200)
                 hdrs = list(mensagem.get("headers") or [])
                 nomes = {h[0].lower() for h in hdrs}
                 extras = [
@@ -147,11 +160,41 @@ class _LimitePayloadESegurancaMiddleware:
         try:
             await self.app(scope, receive_com_limite, send_com_headers)
         except _PayloadTooLargeError:
+            status_resposta = 413
             resp = JSONResponse(
                 status_code=413,
                 content={"detail": "Payload excede o limite maximo permitido."},
             )
             await resp(scope, receive, send_com_headers)
+
+        # Registra automaticamente tentativas barradas (401/403/404/413/422/429) ainda nao auditadas na rota
+        ja_auditado = bool((scope.get("state") or {}).get("auditoria_registrada"))
+        if (
+            not ja_auditado
+            and status_resposta in (401, 403, 404, 413, 422, 429)
+            and path != "/favicon.ico"
+            and scope.get("method") != "OPTIONS"
+        ):
+            try:
+                sb_log = get_supabase()
+                mapa_ev = {
+                    401: "acesso_negado_401",
+                    403: "acesso_proibido_403",
+                    404: "sondagem_rota_404",
+                    413: "payload_excedido_413",
+                    422: "entrada_invalida_422",
+                    429: "bloqueio_limite_429",
+                }
+                registrar_log_acesso(
+                    sb_log,
+                    Request(scope),
+                    evento=mapa_ev.get(status_resposta, f"erro_http_{status_resposta}"),
+                    sucesso=False,
+                    status_http=status_resposta,
+                    motivo=f"Requisicao barrada com HTTP {status_resposta}.",
+                )
+            except Exception:
+                pass
 
 
 def criar_app(cfg: Settings = settings) -> FastAPI:
@@ -196,14 +239,28 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class TelemetriaClienteRequest(StrictModel):
+    fuso_horario: str | None = Field(default=None, max_length=80)
+    tela: str | None = Field(default=None, max_length=40)
+    viewport: str | None = Field(default=None, max_length=40)
+    idioma: str | None = Field(default=None, max_length=40)
+    idiomas: list[str] | None = Field(default=None, max_length=10)
+    plataforma: str | None = Field(default=None, max_length=60)
+    nucleos_cpu: int | None = Field(default=None, ge=0, le=512)
+    memoria_gb: float | None = Field(default=None, ge=0, le=2048)
+    touch_points: int | None = Field(default=None, ge=0, le=64)
+
+
 class LoginRequest(StrictModel):
     email: str = Field(min_length=5, max_length=120)
     senha: str = Field(min_length=6, max_length=128)
+    telemetria: TelemetriaClienteRequest | None = None
 
 
 class Verificar2FARequest(StrictModel):
     pre_auth_token: str = Field(min_length=10, max_length=2000)
     codigo: str = Field(min_length=6, max_length=12)
+    telemetria: TelemetriaClienteRequest | None = None
 
 
 class CriarOrgRequest(StrictModel):
@@ -543,7 +600,25 @@ def health() -> dict[str, Any]:
 def auth_login(body: LoginRequest, request: Request) -> dict[str, Any]:
     ip = extrair_ip_cliente(request)
     email = body.email.strip().lower()
-    slot = controle_brute_force.reservar_tentativa(ip, email)
+    telem = body.telemetria.model_dump(exclude_none=True) if body.telemetria else None
+
+    try:
+        slot = controle_brute_force.reservar_tentativa(ip, email)
+    except HTTPException as exc:
+        try:
+            registrar_log_acesso(
+                get_supabase(),
+                request,
+                evento="login_bloqueado_429",
+                sucesso=False,
+                status_http=429,
+                email_tentado=email,
+                motivo=str(exc.detail),
+                telemetria_cliente=telem,
+            )
+        except Exception:
+            pass
+        raise
 
     try:
         user = autenticar_senha_supabase(email, body.senha)
@@ -555,11 +630,38 @@ def auth_login(body: LoginRequest, request: Request) -> dict[str, Any]:
         bloqueou, restantes = controle_brute_force.confirmar_falha(ip, email)
         if bloqueou:
             mins = max(1, settings.login_bloqueio_segundos // 60)
+            det = f"Muitas tentativas de senha incorreta. Acesso bloqueado por {mins} minutos."
+            try:
+                registrar_log_acesso(
+                    get_supabase(),
+                    request,
+                    evento="login_bloqueado_429",
+                    sucesso=False,
+                    status_http=429,
+                    email_tentado=email,
+                    motivo=det,
+                    telemetria_cliente=telem,
+                )
+            except Exception:
+                pass
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Muitas tentativas de senha incorreta. Acesso bloqueado por {mins} minutos.",
+                detail=det,
                 headers={"Retry-After": str(settings.login_bloqueio_segundos)},
             )
+        try:
+            registrar_log_acesso(
+                get_supabase(),
+                request,
+                evento="login_senha_falha",
+                sucesso=False,
+                status_http=401,
+                email_tentado=email,
+                motivo=f"Senha ou e-mail invalido (restam {restantes} tentativas).",
+                telemetria_cliente=telem,
+            )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"E-mail ou senha invalidos. Tentativas restantes antes do bloqueio de 5 min: {restantes}.",
@@ -572,6 +674,18 @@ def auth_login(body: LoginRequest, request: Request) -> dict[str, Any]:
     est_2fa = obter_estado_2fa_banco(sb, user["id"])
     totp_enabled = bool(est_2fa.get("totp_enabled") and est_2fa.get("totp_secret_enc"))
     versao_sessao = int(est_2fa.get("sessao_versao") or 1)
+
+    registrar_log_acesso(
+        sb,
+        request,
+        evento="login_senha_ok",
+        sucesso=True,
+        status_http=200,
+        email_tentado=user["email"],
+        user_id=user["id"],
+        motivo="Senha validada; aguardando codigo 2FA.",
+        telemetria_cliente=telem,
+    )
 
     segredo_novo = gerar_segredo_totp() if not totp_enabled else None
     pre_auth_token = gerar_token_assinado(
@@ -617,9 +731,22 @@ def auth_login(body: LoginRequest, request: Request) -> dict[str, Any]:
 @router.post("/api/auth/2fa/verificar")
 def auth_verificar_2fa(body: Verificar2FARequest, request: Request) -> dict[str, Any]:
     ip = extrair_ip_cliente(request)
+    telem = body.telemetria.model_dump(exclude_none=True) if body.telemetria else None
     try:
         pre = validar_token_assinado(body.pre_auth_token, tipo_esperado="pre_auth")
     except Exception as exc:
+        try:
+            registrar_log_acesso(
+                get_supabase(),
+                request,
+                evento="2fa_preauth_invalido",
+                sucesso=False,
+                status_http=401,
+                motivo="Token pre_auth invalido ou expirado.",
+                telemetria_cliente=telem,
+            )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Etapa de login expirada. Faca login novamente com e-mail e senha.",
@@ -629,7 +756,24 @@ def auth_verificar_2fa(body: Verificar2FARequest, request: Request) -> dict[str,
     email = str(pre["email"]).strip().lower()
     pre_jti = str(pre["jti"])
     ident_2fa = f"2fa:{email}"
-    slot = controle_brute_force.reservar_tentativa(ip, ident_2fa)
+    try:
+        slot = controle_brute_force.reservar_tentativa(ip, ident_2fa)
+    except HTTPException as exc:
+        try:
+            registrar_log_acesso(
+                get_supabase(),
+                request,
+                evento="2fa_bloqueado_429",
+                sucesso=False,
+                status_http=429,
+                email_tentado=email,
+                user_id=user_id,
+                motivo=str(exc.detail),
+                telemetria_cliente=telem,
+            )
+        except Exception:
+            pass
+        raise
 
     sb = get_supabase()
     pre_res = (
@@ -643,6 +787,17 @@ def auth_verificar_2fa(body: Verificar2FARequest, request: Request) -> dict[str,
     pre_sess = (pre_res.data or [None])[0]
     if not pre_sess or pre_sess.get("revogado") or str(pre_sess.get("user_id")) != user_id:
         controle_brute_force.confirmar_sucesso(ip, ident_2fa, slot)
+        registrar_log_acesso(
+            sb,
+            request,
+            evento="2fa_preauth_reutilizado",
+            sucesso=False,
+            status_http=401,
+            email_tentado=email,
+            user_id=user_id,
+            motivo="Tentativa de reutilizar pre_auth_token.",
+            telemetria_cliente=telem,
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token de pre-autenticacao ja utilizado ou invalido.",
@@ -655,6 +810,17 @@ def auth_verificar_2fa(body: Verificar2FARequest, request: Request) -> dict[str,
     if em_setup:
         if est_2fa.get("totp_enabled") and est_2fa.get("totp_secret_enc"):
             controle_brute_force.confirmar_sucesso(ip, ident_2fa, slot)
+            registrar_log_acesso(
+                sb,
+                request,
+                evento="2fa_setup_concorrente_recusado",
+                sucesso=False,
+                status_http=401,
+                email_tentado=email,
+                user_id=user_id,
+                motivo="Tentativa de ativar QR antigo apos 2FA ja ativo.",
+                telemetria_cliente=telem,
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="O 2FA ja foi ativado para esta conta. Faca um novo login.",
@@ -672,11 +838,34 @@ def auth_verificar_2fa(body: Verificar2FARequest, request: Request) -> dict[str,
         bloqueou, restantes = controle_brute_force.confirmar_falha(ip, ident_2fa)
         if bloqueou:
             mins = max(1, settings.login_bloqueio_segundos // 60)
+            det = f"Codigo 2FA incorreto varias vezes. Bloqueado por {mins} minutos."
+            registrar_log_acesso(
+                sb,
+                request,
+                evento="2fa_bloqueado_429",
+                sucesso=False,
+                status_http=429,
+                email_tentado=email,
+                user_id=user_id,
+                motivo=det,
+                telemetria_cliente=telem,
+            )
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Codigo 2FA incorreto varias vezes. Bloqueado por {mins} minutos.",
+                detail=det,
                 headers={"Retry-After": str(settings.login_bloqueio_segundos)},
             )
+        registrar_log_acesso(
+            sb,
+            request,
+            evento="2fa_codigo_falha",
+            sucesso=False,
+            status_http=401,
+            email_tentado=email,
+            user_id=user_id,
+            motivo=f"Codigo 2FA invalido ou repetido (restam {restantes}).",
+            telemetria_cliente=telem,
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Codigo 2FA invalido ou ja utilizado. Tentativas restantes: {restantes}.",
@@ -731,6 +920,18 @@ def auth_verificar_2fa(body: Verificar2FARequest, request: Request) -> dict[str,
         ttl_segundos=settings.sessao_ttl_segundos,
         sessao_versao=versao_atual,
     )
+    registrar_log_acesso(
+        sb,
+        request,
+        evento="login_2fa_sucesso",
+        sucesso=True,
+        status_http=200,
+        email_tentado=email,
+        user_id=user_id,
+        motivo="Ativacao inicial de 2FA concluida." if em_setup else "Sessao autenticada com 2FA.",
+        telemetria_cliente=telem,
+        jti_sessao=str(sess_payload["jti"]),
+    )
 
     return {
         "access_token": access_token,
@@ -742,6 +943,7 @@ def auth_verificar_2fa(body: Verificar2FARequest, request: Request) -> dict[str,
 
 @router.post("/api/auth/logout")
 def auth_logout(
+    request: Request,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
@@ -749,12 +951,36 @@ def auth_logout(
     if jti:
         sb.table("seguranca_sessoes").update({"revogado": True}).eq("jti", jti).execute()
     registro_revogacao.revogar_token(jti, int(usuario.get("exp") or 0))
+    registrar_log_acesso(
+        sb,
+        request,
+        evento="logout",
+        sucesso=True,
+        status_http=200,
+        email_tentado=usuario.get("email"),
+        user_id=usuario.get("id"),
+        motivo="Logout manual realizado.",
+    )
     return {"ok": True}
 
 
 @router.get("/api/me")
-def me(usuario: dict[str, Any] = Depends(exigir_usuario_autenticado)) -> dict[str, Any]:
+def me(
+    request: Request,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
     sb = get_supabase()
+    registrar_log_acesso(
+        sb,
+        request,
+        evento="sessao_ativa_painel",
+        sucesso=True,
+        status_http=200,
+        email_tentado=usuario.get("email"),
+        user_id=usuario.get("id"),
+        motivo="Acesso autenticado ao painel.",
+        jti_sessao=usuario.get("jti"),
+    )
     super_admin = _eh_super_admin(usuario)
     organizacoes = []
 
@@ -980,6 +1206,54 @@ def admin_resetar_2fa_usuario(
     limpar_totp_legado_app_metadata(sb, user_id)
     registro_revogacao.revogar_usuario(user_id, versao_minima=nova_versao)
     return {"ok": True, "user_id": user_id, "sessao_versao": nova_versao}
+
+
+@router.get("/api/admin/logs-acesso")
+def admin_listar_logs_acesso(
+    limite: int = 150,
+    apenas_falhas: bool = False,
+    busca: str | None = None,
+    usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
+) -> dict[str, Any]:
+    _exigir_super_admin(usuario)
+    sb = get_supabase()
+    lim_seguro = max(1, min(300, int(limite)))
+    q = sb.table("seguranca_logs_acesso").select("*")
+    if apenas_falhas:
+        q = q.eq("sucesso", False)
+    res = q.order("criado_em", desc=True).limit(lim_seguro).execute()
+    itens = res.data or []
+
+    termo = (busca or "").strip().lower()
+    if termo:
+        itens = [
+            it
+            for it in itens
+            if termo in str(it.get("ip") or "").lower()
+            or termo in str(it.get("email_tentado") or "").lower()
+            or termo in str(it.get("evento") or "").lower()
+            or termo in str(it.get("rota") or "").lower()
+            or termo in str(it.get("pais") or "").lower()
+            or termo in str(it.get("user_agent") or "").lower()
+        ]
+
+    ips_unicos = len({it.get("ip") for it in itens if it.get("ip")})
+    total_falhas = sum(1 for it in itens if not it.get("sucesso"))
+    total_bots = sum(
+        1
+        for it in itens
+        if isinstance(it.get("detalhes"), dict)
+        and it["detalhes"].get("eh_automacao_ou_ferramenta")
+    )
+    return {
+        "logs": itens,
+        "resumo": {
+            "exibidos": len(itens),
+            "falhas": total_falhas,
+            "ips_unicos": ips_unicos,
+            "automacoes_ou_bots": total_bots,
+        },
+    }
 
 
 @router.post("/api/tarefas", status_code=status.HTTP_201_CREATED)

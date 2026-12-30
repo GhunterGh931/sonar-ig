@@ -174,6 +174,31 @@ create index if not exists seguranca_sessoes_user_idx
 create index if not exists seguranca_sessoes_expira_idx
   on public.seguranca_sessoes (expira_em);
 
+create table if not exists public.seguranca_logs_acesso (
+  id bigint generated always as identity primary key,
+  criado_em timestamptz not null default now(),
+  evento text not null,
+  sucesso boolean not null default false,
+  status_http integer not null,
+  ip text not null,
+  pais text,
+  email_tentado text,
+  user_id uuid references auth.users(id) on delete set null,
+  metodo text not null,
+  rota text not null,
+  user_agent text,
+  origem text,
+  motivo text,
+  detalhes jsonb not null default '{}'::jsonb
+);
+
+create index if not exists seguranca_logs_criado_idx
+  on public.seguranca_logs_acesso (criado_em desc);
+create index if not exists seguranca_logs_ip_idx
+  on public.seguranca_logs_acesso (ip, criado_em desc);
+create index if not exists seguranca_logs_falhas_idx
+  on public.seguranca_logs_acesso (criado_em desc) where sucesso = false;
+
 alter table public.organizacoes enable row level security;
 alter table public.membros_organizacao enable row level security;
 alter table public.perfis_monitorados enable row level security;
@@ -183,6 +208,7 @@ alter table public.fila_tarefas enable row level security;
 alter table public.workers_status enable row level security;
 alter table public.seguranca_2fa enable row level security;
 alter table public.seguranca_sessoes enable row level security;
+alter table public.seguranca_logs_acesso enable row level security;
 
 -- Zero policies para anon/authenticated + REVOKE total: apenas o backend (service_role) acessa o banco.
 revoke all on all tables in schema public from public, anon, authenticated;
