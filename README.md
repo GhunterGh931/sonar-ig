@@ -41,7 +41,7 @@ sonar-ig/
 
 ### 1. Banco de dados (Supabase)
 1. Abra o **SQL Editor** no seu projeto Supabase.
-2. Cole e execute o arquivo `supabase/001_schema_inicial.sql`.
+2. Em projeto novo, execute `supabase/001_schema_inicial.sql`. Em projeto ja existente, execute `supabase/002_hardening_seguranca.sql` para criar as tabelas exclusivas de 2FA/sessoes cifradas no servidor (`seguranca_2fa` e `seguranca_sessoes`) e fechar o acesso direto PostgREST para `anon` e `authenticated`.
 3. Crie sua organizacao inicial e vincule seu usuario na tabela `membros_organizacao`.
 
 ### 2. Backend (API na nuvem ou teste local)

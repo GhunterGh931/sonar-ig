@@ -1,12 +1,10 @@
 import csv
-import json
 import os
 from pathlib import Path
 import platform
 import re
 import socket
 import subprocess
-import sys
 import threading
 import time
 from typing import Any
@@ -26,8 +24,10 @@ ORG_ID = os.getenv("SONAR_ORG_ID", "").strip() or None
 POLL_INTERVAL = max(5, int(os.getenv("SONAR_POLL_INTERVAL", "10")))
 DIR_RASTREADOR = os.getenv("SONAR_DIR_RASTREADOR", "").strip()
 DIR_INFLUENCIADORAS = os.getenv("SONAR_DIR_INFLUENCIADORAS", "").strip()
+MAX_TIMEOUT_TAREFA_SEG = max(60, int(os.getenv("SONAR_TASK_TIMEOUT_SEG", str(6 * 3600))))
 
 LOG_PRIVADO = Path.cwd() / "worker_interno.log"
+USERNAME_IG_RE = re.compile(r"^[a-z0-9._]{2,60}$")
 
 
 def _registrar_log_interno(mensagem: str) -> None:
@@ -71,13 +71,15 @@ def _post_com_retry(
 
 
 def enviar_heartbeat(client: httpx.Client, status_atual: str = "online") -> None:
+    if WORKER_ID.lower().startswith("config-"):
+        return
     payload = {
         "worker_id": WORKER_ID,
         "org_id": ORG_ID,
         "nome_maquina": socket.gethostname(),
         "sistema_operacional": f"{platform.system()} {platform.release()}",
         "status": status_atual,
-        "detalhes": {"versao_worker": "0.3.0"},
+        "detalhes": {"versao_worker": "0.5.0"},
     }
     try:
         client.post(
@@ -103,7 +105,7 @@ def _extrair_arrobas(linha: str) -> list[str]:
     saida = []
     for u in achados:
         ul = u.strip(".").lower()
-        if ul and ul not in ignorados and not ul.endswith(".com"):
+        if ul and ul not in ignorados and not ul.endswith(".com") and USERNAME_IG_RE.match(ul):
             saida.append(ul)
     return saida
 
@@ -128,7 +130,7 @@ def _enviar_progresso(
             headers=headers(),
             timeout=20.0,
         )
-        if resp.ok:
+        if resp.is_success:
             return bool((resp.json() or {}).get("cancelar", False))
     except Exception:
         pass
@@ -139,7 +141,7 @@ def _rodar_processo(
     client: httpx.Client,
     args: list[str],
     cwd: Path,
-    timeout_seg: int | None = None,
+    timeout_seg: int | None = MAX_TIMEOUT_TAREFA_SEG,
     tarefa_id: int | None = None,
 ) -> tuple[int, dict[str, Any]]:
     env = os.environ.copy()
@@ -150,7 +152,7 @@ def _rodar_processo(
     parar_ping = threading.Event()
     perfis_vistos: list[str] = []
     eventos: list[str] = []
-    estado = {"perfil_atual": "", "etapa": "Iniciando execucao...", "progresso": 8}
+    estado = {"perfil_atual": "", "etapa": "Iniciando execucao...", "progresso": 8, "cancelado": False}
 
     def _manter_vivo() -> None:
         while not parar_ping.wait(45):
@@ -206,7 +208,6 @@ def _rodar_processo(
                 if len(eventos) > 12:
                     eventos = eventos[-12:]
 
-            # Estimativa suave de progresso baseada em perfis vistos/etapas
             estado["progresso"] = min(92, 10 + len(perfis_vistos) * 5 + len(eventos))
 
             agora = time.time()
@@ -230,6 +231,7 @@ def _rodar_processo(
                     },
                 )
                 if cancelar:
+                    estado["cancelado"] = True
                     _registrar_log_interno(f"Tarefa #{tarefa_id} cancelada pelo usuario.")
                     proc.terminate()
                     try:
@@ -250,35 +252,53 @@ def _rodar_processo(
         "etapa_atual": estado["etapa"],
         "perfis_vistos": perfis_vistos,
         "eventos": eventos,
+        "cancelado": estado["cancelado"],
     }
-    return codigo, resumo_final
+    return (-999 if estado["cancelado"] else codigo), resumo_final
 
 
 def _numero_int(val: Any) -> int | None:
-    if val is None:
-        return None
-    digs = re.sub(r"\D", "", str(val))
-    return int(digs) if digs else None
+    return sync_bidirecional._numero_int(val)
 
 
 def _limpar_user(val: str | None) -> str:
-    if not val:
-        return ""
-    s = str(val).strip()
-    m = re.search(r"instagram\.com/([A-Za-z0-9._]+)", s, re.I)
-    if m:
-        s = m.group(1)
-    return s.lstrip("@").strip().strip("/").lower()
+    return sync_bidirecional._limpar_user(val)
+
+
+def _filtrar_itens_seguros(valores: list[str]) -> list[str]:
+    """Remove qualquer argumento que comece com '-' para impedir flag injection (B2)."""
+    saida = []
+    for item in valores:
+        s = item.strip()
+        if not s or s.startswith("-"):
+            continue
+        u = _limpar_user(s)
+        if u:
+            saida.append(f"@{u}")
+    return saida
 
 
 def _sincronizar_influenciadoras(
-    client: httpx.Client, org_id: str, pasta: Path
+    client: httpx.Client,
+    org_id: str,
+    pasta: Path,
+    *,
+    iniciado_apos: float,
 ) -> int:
+    """
+    Envia APENAS o CSV criado/modificado durante esta tarefa especifica (st_mtime >= iniciado_apos),
+    evitando vazar CSV antigo de outra agencia/execucao na mesma pasta (A5).
+    """
     rel_dir = pasta / "relatorios"
     itens_map: dict[str, dict[str, Any]] = {}
 
     if rel_dir.exists():
-        csvs = sorted(rel_dir.glob("influenciadoras-*.csv"), key=lambda p: p.stat().st_mtime)
+        csvs = [
+            p
+            for p in rel_dir.glob("influenciadoras-*.csv")
+            if p.stat().st_mtime >= (iniciado_apos - 0.5)
+        ]
+        csvs.sort(key=lambda p: p.stat().st_mtime)
         if csvs:
             ultimo_csv = csvs[-1]
             try:
@@ -327,6 +347,9 @@ def executar_tarefa(
     org_id = tarefa.get("org_id")
     python_exec = "python"
 
+    if ORG_ID and org_id != ORG_ID:
+        return ("erro", "Tarefa pertence a outra organizacao; recusada por isolamento.", {})
+
     _registrar_log_interno(f"Iniciando tarefa #{tarefa.get('id')} ({modulo} / {tipo})")
 
     try:
@@ -355,15 +378,17 @@ def executar_tarefa(
             elif tipo == "panorama_alunos":
                 cmd = [python_exec, "panorama_alunos.py"]
                 ok_msg = "Panorama dos alunos concluido com sucesso."
-            else:
+            elif tipo == "rodada_completa":
                 cmd = [python_exec, "rastreador.py", "--agendado"]
                 ok_msg = "Rodada completa de monitoramento concluida com sucesso."
+            else:
+                return ("erro", "Tipo de tarefa nao permitido.", {})
 
             codigo, detalhe_exec = _rodar_processo(
                 client,
                 cmd,
                 pasta,
-                timeout_seg=None,
+                timeout_seg=MAX_TIMEOUT_TAREFA_SEG,
                 tarefa_id=tarefa.get("id"),
             )
             if codigo == 0:
@@ -393,20 +418,29 @@ def executar_tarefa(
                 ok_msg = "Perfis aprovados de hoje enviados para a planilha."
             elif tipo == "ensinar_referencias":
                 cmd = [python_exec, "agente_aprendiz.py"]
-                boas = [x.strip() for x in str(parametros.get("boas") or "").replace(",", "\n").splitlines() if x.strip()]
-                ruins = [x.strip() for x in str(parametros.get("ruins") or "").replace(",", "\n").splitlines() if x.strip()]
+                boas = _filtrar_itens_seguros(
+                    str(parametros.get("boas") or "").replace(",", "\n").splitlines()
+                )
+                ruins = _filtrar_itens_seguros(
+                    str(parametros.get("ruins") or "").replace(",", "\n").splitlines()
+                )
                 if boas:
                     cmd.extend(["--boa", *boas])
                 if ruins:
                     cmd.extend(["--ruim", *ruins])
-                if (parametros.get("obs") or "").strip():
-                    cmd.extend(["--obs", str(parametros["obs"]).strip()])
-                if (parametros.get("melhoria") or "").strip():
-                    cmd.extend(["--melhoria", str(parametros["melhoria"]).strip()])
+                obs = str(parametros.get("obs") or "").strip()
+                if obs and not obs.startswith("-"):
+                    cmd.extend(["--obs", obs[:500]])
+                melhoria = str(parametros.get("melhoria") or "").strip()
+                if melhoria and not melhoria.startswith("-"):
+                    cmd.extend(["--melhoria", melhoria[:500]])
                 ok_msg = "Referencias e regras ensinadas a IA com sucesso."
             elif tipo == "avaliar_candidatas":
-                linhas = [x.strip() for x in str(parametros.get("lista") or "").splitlines() if x.strip()]
-                (pasta / "candidatas.txt").write_text("\n".join(linhas) + "\n", encoding="utf-8")
+                linhas = _filtrar_itens_seguros(str(parametros.get("lista") or "").splitlines())
+                if not linhas:
+                    return ("erro", "Nenhum @ valido informado na lista.", {})
+                arq_cand = pasta / f"candidatas_{org_id}.txt"
+                arq_cand.write_text("\n".join(linhas) + "\n", encoding="utf-8")
                 cmd = [
                     python_exec,
                     "buscar_influenciadoras.py",
@@ -416,15 +450,15 @@ def executar_tarefa(
                     "--por-hora",
                     "10",
                     "--candidatas",
-                    "candidatas.txt",
+                    arq_cand.name,
                 ]
                 if parametros.get("ignorar_horario"):
                     cmd.append("--ignorar-horario")
                 ok_msg = "Avaliacao da lista de candidatas concluida."
             elif tipo == "busca_personalizada":
-                modo = parametros.get("modo") or "hibrido"
-                qtd = str(int(parametros.get("quantidade") or 10))
-                max_p = str(int(parametros.get("max_perfis") or 10))
+                modo = parametros.get("modo") if parametros.get("modo") in ("hibrido", "api", "navegador") else "hibrido"
+                qtd = str(max(1, min(50, int(parametros.get("quantidade") or 10))))
+                max_p = str(max(1, min(50, int(parametros.get("max_perfis") or 10))))
                 cmd = [
                     python_exec,
                     "buscar_influenciadoras.py",
@@ -443,7 +477,7 @@ def executar_tarefa(
                 if parametros.get("ignorar_horario"):
                     cmd.append("--ignorar-horario")
                 ok_msg = "Busca personalizada concluida com sucesso."
-            else:
+            elif tipo == "busca_hibrida":
                 cmd = [
                     python_exec,
                     "buscar_influenciadoras.py",
@@ -456,16 +490,21 @@ def executar_tarefa(
                     "10",
                 ]
                 ok_msg = "Busca hibrida concluida com sucesso."
+            else:
+                return ("erro", "Tipo de tarefa nao permitido.", {})
 
+            inicio_exec = time.time()
             codigo, detalhe_exec = _rodar_processo(
                 client,
                 cmd,
                 pasta,
-                timeout_seg=None,
+                timeout_seg=MAX_TIMEOUT_TAREFA_SEG,
                 tarefa_id=tarefa.get("id"),
             )
-            salvos = _sincronizar_influenciadoras(client, org_id, pasta) if org_id else 0
-            if codigo == 0:
+            if codigo == 0 and org_id:
+                salvos = _sincronizar_influenciadoras(
+                    client, org_id, pasta, iniciado_apos=inicio_exec
+                )
                 resumo = f"{ok_msg} ({salvos} perfis sincronizados)." if salvos else ok_msg
                 return (
                     "concluida",
@@ -475,7 +514,7 @@ def executar_tarefa(
             return (
                 "erro",
                 "A operacao de influenciadoras foi pausada ou interrompida.",
-                {"modulo": modulo, "tipo": tipo, "salvos": salvos, **detalhe_exec},
+                {"modulo": modulo, "tipo": tipo, "salvos": 0, **detalhe_exec},
             )
 
         return ("erro", "Tipo de operacao nao suportado.", {})
@@ -491,8 +530,11 @@ def loop_principal() -> None:
     if not WORKER_TOKEN:
         _registrar_log_interno("SONAR_WORKER_TOKEN ausente no .env")
         return
+    if not ORG_ID:
+        _registrar_log_interno("SONAR_ORG_ID ausente no .env (obrigatorio para isolamento multi-agencia).")
+        return
 
-    _registrar_log_interno(f"Worker '{WORKER_ID}' iniciado em {API_URL}")
+    _registrar_log_interno(f"Worker '{WORKER_ID}' iniciado em {API_URL} (org={ORG_ID})")
     ultimo_sync_bi = 0.0
     pasta_influ = Path(DIR_INFLUENCIADORAS) if DIR_INFLUENCIADORAS else None
 
@@ -501,7 +543,6 @@ def loop_principal() -> None:
             try:
                 enviar_heartbeat(client, "online")
 
-                # Sincronizacao bidirecional continua (Excel/CSV + Google Sheets <-> Site) a cada 60s
                 if pasta_influ and (time.time() - ultimo_sync_bi >= 60):
                     ultimo_sync_bi = time.time()
                     sync_bidirecional.ciclo_sync_bidirecional(
@@ -511,7 +552,7 @@ def loop_principal() -> None:
                 resp = _post_com_retry(
                     client,
                     f"{API_URL}/api/worker/proxima-tarefa",
-                    params={"worker_id": WORKER_ID},
+                    params={"worker_id": WORKER_ID, "org_id": ORG_ID},
                     tentativas=2,
                 )
                 tarefa = (resp.json() or {}).get("tarefa")
@@ -519,17 +560,19 @@ def loop_principal() -> None:
                 if tarefa:
                     enviar_heartbeat(client, "ocupado")
                     status_final, resumo, resultado = executar_tarefa(client, tarefa)
-                    _post_com_retry(
-                        client,
-                        f"{API_URL}/api/worker/tarefas/{tarefa['id']}/concluir",
-                        json_body={
-                            "status": status_final,
-                            "progresso": 100 if status_final == "concluida" else 0,
-                            "log_resumo": resumo,
-                            "resultado": resultado,
-                        },
-                        tentativas=4,
-                    )
+                    if not resultado.get("cancelado"):
+                        _post_com_retry(
+                            client,
+                            f"{API_URL}/api/worker/tarefas/{tarefa['id']}/concluir",
+                            json_body={
+                                "status": status_final,
+                                "progresso": 100 if status_final == "concluida" else 0,
+                                "log_resumo": resumo,
+                                "resultado": resultado,
+                                "worker_id": WORKER_ID,
+                            },
+                            tentativas=4,
+                        )
                     if pasta_influ:
                         sync_bidirecional.ciclo_sync_bidirecional(
                             client, API_URL, headers(), ORG_ID, pasta_influ, _registrar_log_interno

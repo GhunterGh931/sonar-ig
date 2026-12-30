@@ -30,3 +30,9 @@ worker/estado_sync_bidirecional.json
 perfil_navegador_busca/
 .DS_Store
 Thumbs.db
+
+# Pacotes e documentacoes avulsas com dados reais (nunca versionar)
+pacote-buscar-influenciadoras-completo.zip
+DOCUMENTACAO-COMPLETA-BUSCAR-INFLUENCIADORAS.md
+*.zip
+!web/downloads/sonar-ig-extensao.zip

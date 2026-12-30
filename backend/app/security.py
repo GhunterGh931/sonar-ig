@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -10,20 +11,56 @@ import threading
 import time
 from typing import Any
 
+from cryptography.fernet import Fernet, InvalidToken
 from fastapi import HTTPException, Request, status
 import httpx
 import pyotp
 import segno
 
-from .config import settings
+from .config import SECRETS_EXEMPLO_PROIBIDOS, settings
+
+UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+USERNAME_IG_RE = re.compile(r"^[a-z0-9._]{2,60}$")
+
+
+def eh_uuid_valido(valor: str | None) -> bool:
+    return bool(valor and UUID_RE.match(valor.strip()))
+
+
+def _material_segredo() -> bytes:
+    seg = (settings.auth_session_secret or "").strip()
+    if seg and seg.lower() not in SECRETS_EXEMPLO_PROIBIDOS:
+        base = seg
+    elif (settings.app_env or "").strip().lower() == "production":
+        raise RuntimeError("AUTH_SESSION_SECRET invalido em producao.")
+    else:
+        base = f"dev-only:{settings.supabase_service_role_key}:{settings.worker_shared_secret}:sonar-ig-v2"
+    return base.encode("utf-8")
 
 
 def _chave_assinatura() -> bytes:
-    base = (
-        settings.auth_session_secret
-        or f"{settings.supabase_service_role_key}:{settings.worker_shared_secret}:sonar-ig-2fa-v1"
-    )
-    return hashlib.sha256(base.encode("utf-8")).digest()
+    return hashlib.sha256(_material_segredo() + b":hmac-session").digest()
+
+
+def _fernet_2fa() -> Fernet:
+    digest = hashlib.sha256(_material_segredo() + b":fernet-2fa").digest()
+    return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def cifrar_segredo(texto: str) -> str:
+    return _fernet_2fa().encrypt(texto.encode("utf-8")).decode("ascii")
+
+
+def decifrar_segredo(token_enc: str | None) -> str | None:
+    if not token_enc:
+        return None
+    try:
+        return _fernet_2fa().decrypt(token_enc.encode("ascii")).decode("utf-8")
+    except (InvalidToken, ValueError):
+        return None
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -36,11 +73,13 @@ def _b64url_decode(txt: str) -> bytes:
 
 
 def gerar_token_assinado(payload: dict[str, Any], ttl_segundos: int) -> str:
-    agora = int(time.time())
+    agora_f = time.time()
+    agora = int(agora_f)
     corpo = {
+        "jti": secrets.token_urlsafe(18),
         **payload,
-        "jti": secrets.token_urlsafe(16),
         "iat": agora,
+        "iat_f": agora_f,
         "exp": agora + ttl_segundos,
     }
     raw = json.dumps(corpo, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -50,12 +89,13 @@ def gerar_token_assinado(payload: dict[str, Any], ttl_segundos: int) -> str:
 
 
 class RegistroRevogacaoTokens:
-    """Mantem revogacao real de tokens (logout) e corte por usuario (reset 2FA)."""
+    """Cache em memoria complementar ao banco (defesa em profundidade)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._jtis: dict[str, int] = {}
-        self._corte_usuario: dict[str, int] = {}
+        self._corte_usuario: dict[str, float] = {}
+        self._versao_minima: dict[str, int] = {}
 
     def _limpar(self, agora: int) -> None:
         exp = [k for k, v in self._jtis.items() if v <= agora]
@@ -70,25 +110,33 @@ class RegistroRevogacaoTokens:
             self._limpar(agora)
             self._jtis[jti] = max(int(exp), agora + 60)
 
-    def revogar_usuario(self, user_id: str) -> None:
+    def revogar_usuario(self, user_id: str, versao_minima: int | None = None) -> None:
         if not user_id:
             return
-        agora = int(time.time())
+        uid = str(user_id)
+        agora_f = time.time()
         with self._lock:
-            self._corte_usuario[str(user_id)] = agora
+            self._corte_usuario[uid] = agora_f
+            if versao_minima is not None:
+                self._versao_minima[uid] = int(versao_minima)
 
     def esta_revogado(self, payload: dict[str, Any]) -> bool:
         agora = int(time.time())
         jti = str(payload.get("jti") or "")
         sub = str(payload.get("sub") or "")
-        iat = int(payload.get("iat") or 0)
+        iat_f = float(payload.get("iat_f") or payload.get("iat") or 0.0)
+        ver = payload.get("ver")
         with self._lock:
             self._limpar(agora)
             if jti and jti in self._jtis:
                 return True
+            if ver is not None and sub in self._versao_minima:
+                if int(ver) < self._versao_minima[sub]:
+                    return True
             corte = self._corte_usuario.get(sub)
-            if corte is not None and iat <= corte:
-                return True
+            if corte is not None and iat_f <= corte:
+                if ver is None or sub not in self._versao_minima or int(ver) < self._versao_minima[sub]:
+                    return True
         return False
 
 
@@ -113,9 +161,6 @@ def validar_token_assinado(token: str, tipo_esperado: str) -> dict[str, Any]:
     return payload
 
 
-USERNAME_IG_RE = re.compile(r"^[a-z0-9._]{2,60}$")
-
-
 def sanitizar_username_ig(valor: str) -> str:
     limpo = (valor or "").strip().lstrip("@").strip("/").lower()
     if not USERNAME_IG_RE.match(limpo):
@@ -126,13 +171,28 @@ def sanitizar_username_ig(valor: str) -> str:
     return limpo
 
 
+def neutralizar_formula_planilha(valor: Any) -> str:
+    s = str(valor or "")
+    if not s:
+        return ""
+    inicio = s.lstrip()
+    if inicio and inicio[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{s}"
+    return s
+
+
 def extrair_ip_cliente(request: Request) -> str:
-    xff = (request.headers.get("x-forwarded-for") or "").strip()
-    if xff:
-        return xff.split(",")[0].strip()
-    real_ip = (request.headers.get("x-real-ip") or "").strip()
-    if real_ip:
-        return real_ip
+    """
+    Extrai IP real sem confiar no item mais a esquerda de X-Forwarded-For
+    (controlado pelo cliente). Prioriza CF-Connecting-IP (Cloudflare/Render)
+    e cai para o socket direto.
+    """
+    cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+    if cf_ip:
+        return cf_ip
+    true_ip = (request.headers.get("true-client-ip") or "").strip()
+    if true_ip:
+        return true_ip
     if request.client and request.client.host:
         return request.client.host
     return "desconhecido"
@@ -140,73 +200,157 @@ def extrair_ip_cliente(request: Request) -> str:
 
 class ControleBruteForce:
     """
-    Bloqueia requisicoes por IP e por identificador (email / usuario)
-    durante 5 minutos (padrao 300s) apos excesso de tentativas invalidas.
+    Reserva tentativas de forma atomica ANTES da autenticacao (fecha corrida paralela A7),
+    isola bloqueio por IP e par (IP, conta) para impedir DoS contra vitimas de outro IP (M2),
+    e expira chaves antigas com teto de memoria.
     """
 
-    def __init__(self, max_tentativas: int = 3, bloqueio_segundos: int = 300, janela_segundos: int = 600):
+    def __init__(
+        self,
+        max_tentativas: int = 3,
+        bloqueio_segundos: int = 300,
+        janela_segundos: int = 600,
+        max_tentativas_conta_global: int = 15,
+        max_chaves: int = 10_000,
+    ):
         self.max_tentativas = max(1, max_tentativas)
         self.bloqueio_segundos = max(30, bloqueio_segundos)
         self.janela_segundos = max(self.bloqueio_segundos, janela_segundos)
+        self.max_tentativas_conta_global = max(self.max_tentativas * 3, max_tentativas_conta_global)
+        self.max_chaves = max(100, max_chaves)
         self._lock = threading.Lock()
         self._falhas: dict[str, list[float]] = {}
         self._bloqueios: dict[str, float] = {}
 
-    def _chaves(self, ip: str, identificador: str) -> list[str]:
-        chaves = [f"ip:{ip}"]
+    def _chaves_com_limites(self, ip: str, identificador: str) -> list[tuple[str, int]]:
+        chaves: list[tuple[str, int]] = [(f"ip:{ip}", self.max_tentativas)]
         ident = (identificador or "").strip().lower()
         if ident:
-            chaves.append(f"id:{ident}")
+            chaves.append((f"par:{ip}:{ident}", self.max_tentativas))
+            chaves.append((f"conta:{ident}", self.max_tentativas_conta_global))
         return chaves
 
     def _limpar_expirados(self, agora: float) -> None:
-        expirados = [k for k, ate in self._bloqueios.items() if ate <= agora]
-        for k in expirados:
+        exp_bloq = [k for k, ate in self._bloqueios.items() if ate <= agora]
+        for k in exp_bloq:
             self._bloqueios.pop(k, None)
+
+        exp_falhas = []
+        for k, hist in list(self._falhas.items()):
+            novo = [t for t in hist if agora - t <= self.janela_segundos]
+            if novo:
+                self._falhas[k] = novo
+            else:
+                exp_falhas.append(k)
+        for k in exp_falhas:
             self._falhas.pop(k, None)
 
-    def verificar_bloqueio(self, ip: str, identificador: str) -> None:
-        agora = time.time()
+        if len(self._falhas) > self.max_chaves:
+            ordenadas = sorted(self._falhas.items(), key=lambda kv: kv[1][-1] if kv[1] else 0.0)
+            excesso = len(self._falhas) - self.max_chaves
+            for k, _ in ordenadas[:excesso]:
+                self._falhas.pop(k, None)
+
+    def _erro_429(self, restante_seg: int) -> HTTPException:
+        mins = restante_seg // 60
+        segs = restante_seg % 60
+        tempo_txt = f"{mins}m {segs:02d}s" if mins > 0 else f"{segs}s"
+        return HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Muitas tentativas invalidas. Acesso bloqueado temporariamente por {tempo_txt}.",
+            headers={"Retry-After": str(restante_seg)},
+        )
+
+    def verificar_bloqueio(self, ip: str, identificador: str, _agora: float | None = None) -> None:
+        agora = time.time() if _agora is None else _agora
         with self._lock:
             self._limpar_expirados(agora)
             restante_max = 0
-            for chave in self._chaves(ip, identificador):
+            for chave, _ in self._chaves_com_limites(ip, identificador):
                 ate = self._bloqueios.get(chave, 0.0)
                 if ate > agora:
                     restante_max = max(restante_max, int(ate - agora) + 1)
             if restante_max > 0:
-                mins = restante_max // 60
-                segs = restante_max % 60
-                tempo_txt = f"{mins}m {segs:02d}s" if mins > 0 else f"{segs}s"
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail=f"Muitas tentativas invalidas. Acesso bloqueado temporariamente por {tempo_txt}.",
-                    headers={"Retry-After": str(restante_max)},
-                )
+                raise self._erro_429(restante_max)
 
-    def registrar_falha(self, ip: str, identificador: str) -> tuple[bool, int]:
-        """Retorna (bloqueou_agora, tentativas_restantes)."""
-        agora = time.time()
+    def reservar_tentativa(self, ip: str, identificador: str, _agora: float | None = None) -> float:
+        """
+        Reserva atomicamente 1 tentativa antes de executar operacao cara/externa.
+        Se o limite ja foi atingido (inclusive por requisicoes paralelas em voo), levanta 429 imediatamente.
+        """
+        agora = time.time() if _agora is None else _agora
+        # Garante identificador unico de slot mesmo no mesmo microssegundo
+        slot = agora + (secrets.randbelow(1000) * 1e-9)
+        with self._lock:
+            self._limpar_expirados(agora)
+            restante_max = 0
+            chaves_lim = self._chaves_com_limites(ip, identificador)
+            for chave, _ in chaves_lim:
+                ate = self._bloqueios.get(chave, 0.0)
+                if ate > agora:
+                    restante_max = max(restante_max, int(ate - agora) + 1)
+            if restante_max > 0:
+                raise self._erro_429(restante_max)
+
+            for chave, limite in chaves_lim:
+                hist = self._falhas.get(chave, [])
+                if len(hist) >= limite:
+                    self._bloqueios[chave] = agora + self.bloqueio_segundos
+                    raise self._erro_429(self.bloqueio_segundos)
+
+            for chave, _ in chaves_lim:
+                self._falhas.setdefault(chave, []).append(slot)
+        return slot
+
+    def confirmar_sucesso(self, ip: str, identificador: str, slot: float | None = None) -> None:
+        ident = (identificador or "").strip().lower()
+        with self._lock:
+            self._falhas.pop(f"ip:{ip}", None)
+            self._bloqueios.pop(f"ip:{ip}", None)
+            if ident:
+                self._falhas.pop(f"par:{ip}:{ident}", None)
+                self._bloqueios.pop(f"par:{ip}:{ident}", None)
+                if slot is not None and f"conta:{ident}" in self._falhas:
+                    rest = [t for t in self._falhas[f"conta:{ident}"] if t != slot]
+                    if rest:
+                        self._falhas[f"conta:{ident}"] = rest
+                    else:
+                        self._falhas.pop(f"conta:{ident}", None)
+
+    def confirmar_falha(self, ip: str, identificador: str, _agora: float | None = None) -> tuple[bool, int]:
+        """Consolida bloqueio caso o slot reservado tenha atingido o limite."""
+        agora = time.time() if _agora is None else _agora
         bloqueou = False
         restantes_min = self.max_tentativas
         with self._lock:
-            self._limpar_expirados(agora)
-            for chave in self._chaves(ip, identificador):
-                hist = [t for t in self._falhas.get(chave, []) if agora - t <= self.janela_segundos]
-                hist.append(agora)
-                self._falhas[chave] = hist
-                rest = max(0, self.max_tentativas - len(hist))
+            for chave, limite in self._chaves_com_limites(ip, identificador):
+                hist = self._falhas.get(chave, [])
+                rest = max(0, limite - len(hist))
                 restantes_min = min(restantes_min, rest)
-                if len(hist) >= self.max_tentativas:
+                if len(hist) >= limite:
                     self._bloqueios[chave] = agora + self.bloqueio_segundos
                     bloqueou = True
         return bloqueou, restantes_min
 
-    def limpar_falhas(self, ip: str, identificador: str) -> None:
+    # Compatibilidade com chamadas diretas legadas em testes unitarios
+    def registrar_falha(self, ip: str, identificador: str, _agora: float | None = None) -> tuple[bool, int]:
+        agora = time.time() if _agora is None else _agora
         with self._lock:
-            for chave in self._chaves(ip, identificador):
-                self._falhas.pop(chave, None)
-                self._bloqueios.pop(chave, None)
+            self._limpar_expirados(agora)
+            bloqueou = False
+            restantes_min = self.max_tentativas
+            for chave, limite in self._chaves_com_limites(ip, identificador):
+                hist = self._falhas.setdefault(chave, [])
+                hist.append(agora)
+                rest = max(0, limite - len(hist))
+                restantes_min = min(restantes_min, rest)
+                if len(hist) >= limite:
+                    self._bloqueios[chave] = agora + self.bloqueio_segundos
+                    bloqueou = True
+            return bloqueou, restantes_min
+
+    def limpar_falhas(self, ip: str, identificador: str) -> None:
+        self.confirmar_sucesso(ip, identificador)
 
 
 controle_brute_force = ControleBruteForce(
@@ -226,17 +370,103 @@ def gerar_qr_code_data_uri(email: str, segredo: str, issuer: str = "Sonar IG") -
 
 
 def verificar_codigo_totp(segredo: str, codigo: str) -> bool:
+    ok, _ = verificar_e_obter_passo_totp(segredo, codigo, ultimo_passo=None)
+    return ok
+
+
+def verificar_e_obter_passo_totp(
+    segredo: str,
+    codigo: str,
+    ultimo_passo: int | None = None,
+) -> tuple[bool, int]:
     limpo = re.sub(r"\D", "", codigo or "")
     if len(limpo) != 6 or not segredo:
-        return False
+        return False, 0
     totp = pyotp.TOTP(segredo)
-    return bool(totp.verify(limpo, valid_window=1))
+    passo_atual = int(time.time()) // 30
+    for offset in (-1, 0, 1):
+        passo = passo_atual + offset
+        esperado = totp.at(passo * 30)
+        if hmac.compare_digest(esperado, limpo):
+            if ultimo_passo is not None and passo <= int(ultimo_passo):
+                return False, 0
+            return True, passo
+    return False, 0
+
+
+def limpar_totp_legado_app_metadata(sb: Any, user_id: str, app_meta_atual: dict[str, Any] | None = None) -> None:
+    """
+    Garante que totp_secret e totp_pending_secret sejam APAGADOS (enviando None)
+    do app_metadata do Supabase Auth para nunca irem ao JWT do usuario (C1 / A1).
+    """
+    if app_meta_atual is not None and not any(
+        app_meta_atual.get(k) is not None
+        for k in ("totp_secret", "totp_pending_secret", "totp_enabled", "totp_configurado_em")
+    ):
+        return
+    try:
+        sb.auth.admin.update_user_by_id(
+            user_id,
+            {
+                "app_metadata": {
+                    "totp_secret": None,
+                    "totp_pending_secret": None,
+                    "totp_enabled": None,
+                    "totp_configurado_em": None,
+                }
+            },
+        )
+    except Exception:
+        pass
+
+
+def obter_estado_2fa_banco(sb: Any, user_id: str) -> dict[str, Any]:
+    res = (
+        sb.table("seguranca_2fa")
+        .select("user_id, totp_secret_enc, totp_enabled, ultimo_passo_totp, sessao_versao")
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+    if res.data:
+        return res.data[0]
+    return {
+        "user_id": user_id,
+        "totp_secret_enc": None,
+        "totp_enabled": False,
+        "ultimo_passo_totp": 0,
+        "sessao_versao": 1,
+    }
+
+
+def registrar_sessao_banco(
+    sb: Any,
+    *,
+    jti: str,
+    user_id: str,
+    tipo: str,
+    ttl_segundos: int,
+    sessao_versao: int = 1,
+    totp_pending_plain: str | None = None,
+) -> None:
+    expira = (datetime.now(timezone.utc) + timedelta(seconds=ttl_segundos)).isoformat()
+    sb.table("seguranca_sessoes").insert(
+        {
+            "jti": jti,
+            "user_id": user_id,
+            "tipo": tipo,
+            "sessao_versao": sessao_versao,
+            "totp_pending_enc": cifrar_segredo(totp_pending_plain) if totp_pending_plain else None,
+            "revogado": False,
+            "expira_em": expira,
+        }
+    ).execute()
 
 
 def autenticar_senha_supabase(email: str, senha: str) -> dict[str, Any] | None:
     """
-    Valida email e senha no Supabase Auth via HTTP isolado no servidor
-    (sem expor URL/chave ao navegador e sem alterar o cliente singleton).
+    Valida email e senha no Supabase Auth via HTTP isolado no servidor.
+    Trata erros 429 e 5xx do Supabase como 503 para nao punir o usuario com bloqueio (B10).
     """
     if not settings.supabase_configurado:
         raise HTTPException(
@@ -257,10 +487,15 @@ def autenticar_senha_supabase(email: str, senha: str) -> dict[str, Any] | None:
         )
     except Exception as exc:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Falha ao comunicar com o servico de autenticacao.",
         ) from exc
 
+    if resp.status_code == 429 or resp.status_code >= 500:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Servico de autenticacao temporariamente indisponivel.",
+        )
     if resp.status_code != 200:
         return None
     dados = resp.json()

@@ -1,7 +1,7 @@
 """
 Sincronizacao bidirecional continua do Sonar IG:
-  1) Offline (Excel/CSV locais + Planilha Google) -> Site (Backend/Supabase)
-  2) Site (Aprovada / Convidada / Reprovada / Visitou) -> Excel/CSV locais + Planilha Google
+  1) Site (Aprovada / Convidada / Reprovada / Visitou) -> Excel/CSV locais + Planilha Google
+  2) Offline (Excel/CSV locais novos + mudancas reais na Planilha Google) -> Site (Backend/Supabase)
 """
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ MAPA_SITE_PARA_PLANILHA = {
 }
 
 ESTADO_SYNC_PATH = Path.cwd() / "estado_sync_bidirecional.json"
+USERNAME_IG_RE = re.compile(r"^[a-z0-9._]{2,60}$")
 
 
 def _limpar_user(val: str | None) -> str:
@@ -40,16 +41,88 @@ def _limpar_user(val: str | None) -> str:
     if m:
         s = m.group(1)
     s = s.lstrip("@").strip().strip("/").lower()
-    if not s or " " in s or len(s) < 2 or len(s) > 60:
+    if not USERNAME_IG_RE.match(s):
         return ""
     return s
 
 
+def _neutralizar_formula(val: Any) -> str:
+    s = str(val or "")
+    if not s:
+        return ""
+    ini = s.lstrip()
+    if ini and ini[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{s}"
+    return s
+
+
 def _numero_int(val: Any) -> int | None:
+    """
+    Converte numeros brasileiros e abreviacoes de seguidores/notas sem distorcer decimais (B12):
+    - '98,7' -> 99
+    - '12.5 mil' / '12,5k' -> 12500
+    - '1,2 mi' / '1.2m' -> 1200000
+    - '12.345' -> 12345
+    """
     if val is None:
         return None
-    digs = re.sub(r"\D", "", str(val))
-    return int(digs) if digs else None
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return int(round(val))
+
+    s = str(val).strip().lower()
+    if not s:
+        return None
+
+    mult = 1.0
+    if re.search(r"\b(mi|milhao|milhoes)\b", s) or re.search(r"\d\s*m\b", s):
+        mult = 1_000_000.0
+    elif re.search(r"\b(mil)\b", s) or re.search(r"\d\s*k\b", s):
+        mult = 1_000.0
+
+    m_num = re.search(r"[-+]?\d[\d.,]*", s)
+    if not m_num:
+        return None
+    num_txt = m_num.group(0).lstrip("+")
+    if num_txt.startswith("-"):
+        return None
+
+    if mult > 1.0:
+        # Com sufixo (12.5 mil / 12,5k), ponto ou virgula e separador decimal
+        normalizado = num_txt.replace(",", ".")
+        try:
+            return int(round(float(normalizado) * mult))
+        except ValueError:
+            return None
+
+    if "," in num_txt and "." in num_txt:
+        # Ex: 1.234,56 -> 1234.56
+        normalizado = num_txt.replace(".", "").replace(",", ".")
+        try:
+            return int(round(float(normalizado)))
+        except ValueError:
+            return None
+
+    if "," in num_txt:
+        # Ex: 98,7 -> 99; 12,500 (3 digitos exatos sem decimal comum? No BR virgula e decimal!)
+        normalizado = num_txt.replace(",", ".")
+        try:
+            return int(round(float(normalizado)))
+        except ValueError:
+            return None
+
+    if "." in num_txt:
+        partes = num_txt.split(".")
+        # No BR, 12.345 (grupos de 3 digitos) e milhar; 98.7 e decimal
+        if len(partes) > 1 and all(len(p) == 3 for p in partes[1:]):
+            return int("".join(partes))
+        try:
+            return int(round(float(num_txt)))
+        except ValueError:
+            return None
+
+    return int(num_txt) if num_txt.isdigit() else None
 
 
 def _status_planilha_para_site(texto: str) -> str | None:
@@ -84,12 +157,19 @@ def _ler_env_pasta(pasta: Path) -> dict[str, str]:
 
 
 def _carregar_estado_sync() -> dict[str, Any]:
+    padrao = {
+        "mtimes_csv": {},
+        "status_enviados_sheet": {},
+        "status_gravados_excel": {},
+        "ultimos_feedbacks_sheet": {},
+    }
     if not ESTADO_SYNC_PATH.exists():
-        return {"mtimes_csv": {}, "status_enviados_sheet": {}, "status_gravados_excel": {}}
+        return padrao
     try:
-        return json.loads(ESTADO_SYNC_PATH.read_text(encoding="utf-8"))
+        lido = json.loads(ESTADO_SYNC_PATH.read_text(encoding="utf-8"))
+        return {**padrao, **(lido if isinstance(lido, dict) else {})}
     except Exception:
-        return {"mtimes_csv": {}, "status_enviados_sheet": {}, "status_gravados_excel": {}}
+        return padrao
 
 
 def _salvar_estado_sync(estado: dict[str, Any]) -> None:
@@ -120,10 +200,12 @@ def _subir_offline_para_site(
     pasta_influ: Path,
     estado: dict[str, Any],
     log_fn,
+    lido_em: str | None = None,
 ) -> int:
     itens_map: dict[str, dict[str, Any]] = {}
     rel_dir = pasta_influ / "relatorios"
     mtimes_antigos: dict[str, float] = estado.setdefault("mtimes_csv", {})
+    ultimos_fb: dict[str, str] = estado.setdefault("ultimos_feedbacks_sheet", {})
     arquivos_alterados = 0
 
     if rel_dir.exists():
@@ -159,11 +241,10 @@ def _subir_offline_para_site(
                 }
             mtimes_antigos[chave] = mtime
 
-    # Tambem le feedbacks (Convidar/Descartar/Aguardando/Concluido) da Planilha Google Oficial
     cfg_env = _ler_env_pasta(pasta_influ)
-    gs_url = cfg_env.get("GSHEET_WEBAPP_URL", "")
-    gs_key = cfg_env.get("GSHEET_WEBAPP_KEY", "cheirinbao-2026")
-    if gs_url:
+    gs_url = cfg_env.get("GSHEET_WEBAPP_URL", "").strip()
+    gs_key = cfg_env.get("GSHEET_WEBAPP_KEY", "").strip()
+    if gs_url and gs_key:
         try:
             r = client.get(
                 gs_url,
@@ -181,11 +262,17 @@ def _subir_offline_para_site(
                             st = _status_planilha_para_site(fb.get("status") or "")
                             if not u or not st:
                                 continue
+                            motivo_fb = fb.get("motivo") or ""
+                            assinatura_fb = f"{st}|{motivo_fb}"
+                            # Aplica apenas feedbacks que MUDARAM na planilha desde a ultima leitura (M13)
+                            if ultimos_fb.get(u) == assinatura_fb:
+                                continue
+                            ultimos_fb[u] = assinatura_fb
                             itens_map[u] = {
                                 **itens_map.get(u, {}),
                                 "username": u,
                                 "status": st,
-                                "motivo_descarte": fb.get("motivo") or itens_map.get(u, {}).get("motivo_descarte"),
+                                "motivo_descarte": motivo_fb or itens_map.get(u, {}).get("motivo_descarte"),
                                 "origem": "google_sheets",
                             }
         except Exception as exc:
@@ -199,7 +286,7 @@ def _subir_offline_para_site(
     for i in range(0, len(lista), 80):
         resp = client.post(
             f"{api_url}/api/worker/resultados/influenciadoras",
-            json={"org_id": org_id, "itens": lista[i : i + 80]},
+            json={"org_id": org_id, "lido_em": lido_em, "itens": lista[i : i + 80]},
             headers=headers,
             timeout=45.0,
         )
@@ -243,7 +330,6 @@ def _atualizar_excel_e_csv_locais(
     alteracoes = 0
     hoje_br = datetime.now().strftime("%d/%m/%Y")
 
-    # 1) Atualiza os ultimos arquivos Excel (.xlsx) locais
     if openpyxl is not None:
         for xlsx_arq in sorted(rel_dir.glob("influenciadoras-*.xlsx"), key=lambda p: p.stat().st_mtime)[-10:]:
             try:
@@ -269,7 +355,7 @@ def _atualizar_excel_e_csv_locais(
                             mudou_arq = True
                             alteracoes += 1
                         if col_motivo and it.get("motivo_descarte"):
-                            ws.cell(r, col_motivo).value = it["motivo_descarte"]
+                            ws.cell(r, col_motivo).value = _neutralizar_formula(it["motivo_descarte"])
                             mudou_arq = True
                         if col_data_conv and it["status"] == "convidada" and not ws.cell(r, col_data_conv).value:
                             ws.cell(r, col_data_conv).value = hoje_br
@@ -280,7 +366,6 @@ def _atualizar_excel_e_csv_locais(
             except Exception as exc:
                 log_fn(f"[sync] aviso ao atualizar Excel {xlsx_arq.name}: {exc}")
 
-    # 2) Atualiza tambem os CSVs locais correspondentes
     for csv_arq in sorted(rel_dir.glob("influenciadoras-*.csv"), key=lambda p: p.stat().st_mtime)[-10:]:
         try:
             texto = csv_arq.read_text(encoding="utf-8-sig", errors="replace")
@@ -307,7 +392,7 @@ def _atualizar_excel_e_csv_locais(
                         row[col_status] = novo_st
                         mudou_csv = True
                     if col_motivo and it.get("motivo_descarte"):
-                        row[col_motivo] = it["motivo_descarte"]
+                        row[col_motivo] = _neutralizar_formula(it["motivo_descarte"])
                         mudou_csv = True
             if mudou_csv:
                 with csv_arq.open("w", encoding="utf-8-sig", newline="") as f:
@@ -334,12 +419,13 @@ def _enviar_decisoes_site_para_google_sheet(
     log_fn,
 ) -> int:
     cfg_env = _ler_env_pasta(pasta_influ)
-    gs_url = cfg_env.get("GSHEET_WEBAPP_URL", "")
-    gs_key = cfg_env.get("GSHEET_WEBAPP_KEY", "cheirinbao-2026")
-    if not gs_url or not itens_site:
+    gs_url = cfg_env.get("GSHEET_WEBAPP_URL", "").strip()
+    gs_key = cfg_env.get("GSHEET_WEBAPP_KEY", "").strip()
+    if not gs_url or not gs_key or not itens_site:
         return 0
 
     enviados_cache: dict[str, str] = estado.setdefault("status_enviados_sheet", {})
+    ultimos_fb: dict[str, str] = estado.setdefault("ultimos_feedbacks_sheet", {})
     lote = []
     hoje_br = datetime.now().strftime("%d/%m/%Y")
 
@@ -347,7 +433,6 @@ def _enviar_decisoes_site_para_google_sheet(
         u = _limpar_user(it.get("username"))
         st = it.get("status") or "sugerida"
         origem = (it.get("origem") or "").strip().lower()
-        # Nunca despejar base historica antiga (visitas/ja chamadas) como linhas novas na planilha
         if origem in ("referencia", "ja_chamada", "ambas", "gsheet_visita", "onedrive"):
             continue
         if not u or st not in ("aprovada", "convidada", "descartada"):
@@ -358,15 +443,15 @@ def _enviar_decisoes_site_para_google_sheet(
         lote.append(
             {
                 "Status": MAPA_SITE_PARA_PLANILHA.get(st, "Avaliar"),
-                "Motivo do descarte": it.get("motivo_descarte") or "",
+                "Motivo do descarte": _neutralizar_formula(it.get("motivo_descarte") or ""),
                 "Perfil": f"@{u}",
-                "Nome": it.get("nome") or "",
+                "Nome": _neutralizar_formula(it.get("nome") or ""),
                 "Link": f"https://instagram.com/{u}",
                 "Seguidores": it.get("seguidores") or "",
                 "Views medianas dos Reels": it.get("mediana_views") or "",
                 "Nota (0 a 100)": it.get("nota_ia") if it.get("nota_ia") is not None else "",
-                "Por que escolhi": it.get("justificativa_ia") or "",
-                "Convite pronto": it.get("convite_sugerido") or "",
+                "Por que escolhi": _neutralizar_formula(it.get("justificativa_ia") or ""),
+                "Convite pronto": _neutralizar_formula(it.get("convite_sugerido") or ""),
                 "Data do convite": hoje_br if st == "convidada" else "",
                 "_u": u,
                 "_sig": assinatura,
@@ -387,9 +472,10 @@ def _enviar_decisoes_site_para_google_sheet(
                 timeout=45.0,
                 follow_redirects=True,
             )
-            if r.status_code == 200 and (r.json() or {}).get("ok"):
+            if r.status_code == 200 and (r.json() or {}).get("ok") is True:
                 for item in bloco:
                     enviados_cache[item["_u"]] = item["_sig"]
+                    ultimos_fb[item["_u"]] = item["_sig"]
                 total_enviado += len(bloco)
         except Exception as exc:
             log_fn(f"[sync] aviso ao enviar decisoes para Google Sheets: {exc}")
@@ -408,29 +494,28 @@ def ciclo_sync_bidirecional(
     pasta_influ: Path | None,
     log_fn,
 ) -> None:
-    if not pasta_influ or not pasta_influ.exists():
+    if not pasta_influ or not pasta_influ.exists() or not org_id or org_id == "todas":
         return
 
     estado = _carregar_estado_sync()
     try:
-        # 1) Busca estado atual do Site (Supabase)
         r = client.get(
             f"{api_url}/api/worker/influenciadoras-estado",
-            params={"org_id": org_id or "todas"},
+            params={"org_id": org_id},
             headers=headers,
             timeout=45.0,
         )
         r.raise_for_status()
         dados_site = r.json() or {}
-        org_real = dados_site.get("org_id") or org_id or "todas"
+        org_real = dados_site.get("org_id") or org_id
+        lido_em = dados_site.get("lido_em")
         itens_site = dados_site.get("itens") or []
 
-        # 2) Site -> Excel/CSV locais + Planilha Google
         _atualizar_excel_e_csv_locais(pasta_influ, itens_site, estado, log_fn)
         _enviar_decisoes_site_para_google_sheet(client, pasta_influ, itens_site, estado, log_fn)
-
-        # 3) Offline (Excel/CSV novos + Planilha Google) -> Site
-        _subir_offline_para_site(client, api_url, headers, org_real, pasta_influ, estado, log_fn)
+        _subir_offline_para_site(
+            client, api_url, headers, org_real, pasta_influ, estado, log_fn, lido_em=lido_em
+        )
     except Exception as exc:
         log_fn(f"[sync] erro no ciclo bidirecional: {exc}")
     finally:

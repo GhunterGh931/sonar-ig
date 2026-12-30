@@ -32,13 +32,24 @@ let cacheInflus = [];
 let ehSuperAdmin = false;
 let intervaloAtualizacao = null;
 
+let cacheTarefas = [];
+
+function obterOrgEscrita(item = null) {
+  if (item && item.org_id && item.org_id !== "todas") {
+    return item.org_id;
+  }
+  if (orgAtual && orgAtual.id && orgAtual.id !== "todas") {
+    return orgAtual.id;
+  }
+  return listaOrgs[0]?.id || null;
+}
+
 function salvarSessaoLocal(sessao) {
   try {
     if (sessao) {
       localStorage.setItem(CHAVE_SESSAO, JSON.stringify(sessao));
     } else {
       localStorage.removeItem(CHAVE_SESSAO);
-      localStorage.removeItem("sonar_ext_bridge");
     }
   } catch {}
 }
@@ -169,8 +180,11 @@ function renderizarMonitorAoVivo(lista) {
 
 async function cancelarTarefa(tarefaId) {
   if (!orgAtual) return;
+  const alvo = cacheTarefas.find((t) => Number(t.id) === Number(tarefaId));
+  const targetOrg = obterOrgEscrita(alvo);
+  if (!targetOrg) return;
   try {
-    await apiFetch(`/api/tarefas/${orgAtual.id}/${tarefaId}/cancelar`, {
+    await apiFetch(`/api/tarefas/${targetOrg}/${tarefaId}/cancelar`, {
       method: "POST",
     });
     await carregarConfigConviteNuvem();
@@ -183,6 +197,7 @@ async function cancelarTarefa(tarefaId) {
 window.cancelarTarefa = cancelarTarefa;
 
 function renderizarTabelaTarefas(lista) {
+  cacheTarefas = lista;
   renderizarMonitorAoVivo(lista);
   const tbody = document.getElementById("tabela-tarefas");
   document.getElementById("kpi-tarefas").textContent = String(lista.length);
@@ -332,8 +347,11 @@ function renderizarInfluenciadoras() {
 
 async function alternarPerfil(perfilId, monitorar) {
   if (!orgAtual) return;
+  const perfil = cachePerfis.find((p) => Number(p.id) === Number(perfilId));
+  const targetOrg = obterOrgEscrita(perfil);
+  if (!targetOrg) return;
   try {
-    await apiFetch(`/api/perfis/${orgAtual.id}/${perfilId}`, {
+    await apiFetch(`/api/perfis/${targetOrg}/${perfilId}`, {
       method: "PATCH",
       body: JSON.stringify({ monitorar }),
     });
@@ -361,9 +379,12 @@ function fecharModalEditarPerfil() {
 
 async function removerPerfil(perfilId, username) {
   if (!orgAtual) return;
+  const perfil = cachePerfis.find((p) => Number(p.id) === Number(perfilId));
+  const targetOrg = obterOrgEscrita(perfil);
+  if (!targetOrg) return;
   if (!confirm(`Remover @${username} da lista de clientes/perfis?`)) return;
   try {
-    await apiFetch(`/api/perfis/${orgAtual.id}/${perfilId}`, {
+    await apiFetch(`/api/perfis/${targetOrg}/${perfilId}`, {
       method: "DELETE",
     });
     await carregarDadosOrganizacao();
@@ -405,12 +426,15 @@ window.abrirClientesCarrossel = abrirClientesCarrossel;
 
 async function decidirInfluenciadora(itemId, novoStatus) {
   if (!orgAtual) return;
+  const item = cacheInflus.find((x) => Number(x.id) === Number(itemId));
+  const targetOrg = obterOrgEscrita(item);
+  if (!targetOrg) return;
   let motivo = null;
   if (novoStatus === "descartada") {
     motivo = prompt("Motivo do descarte (opcional, ajuda a treinar a IA):") || null;
   }
   try {
-    await apiFetch(`/api/influenciadoras/${orgAtual.id}/${itemId}`, {
+    await apiFetch(`/api/influenciadoras/${targetOrg}/${itemId}`, {
       method: "PATCH",
       body: JSON.stringify({ status: novoStatus, motivo_descarte: motivo }),
     });
@@ -467,7 +491,7 @@ async function copiarEMarcarConvidada(itemId) {
   try {
     await navigator.clipboard.writeText(texto);
   } catch {}
-  window.open(`https://ig.me/m/${item.username}`, "_blank", "noopener");
+  window.open(`https://ig.me/m/${escUser(item.username)}`, "_blank", "noopener");
   await decidirInfluenciadora(itemId, "convidada");
 }
 
@@ -484,13 +508,17 @@ function _baixarArquivo(nomeArquivo, conteudo, mime) {
 }
 
 function _csvCelula(val) {
-  const s = String(val ?? "").replace(/\r?\n/g, " ").replace(/"/g, '""');
-  return `"${s}"`;
+  let s = String(val ?? "").replace(/\r?\n/g, " ");
+  const ini = s.trimStart();
+  if (ini && /^[=+\-@]/.test(ini)) {
+    s = `'${s}`;
+  }
+  return `"${s.replace(/"/g, '""')}"`;
 }
 
 const COLUNAS_EXPORT_INFLU = [
-  { id: "username", rotulo: "@Perfil", padrao: true, fn: (i) => `@${i.username}` },
-  { id: "link", rotulo: "Link Instagram", padrao: true, fn: (i) => `https://instagram.com/${i.username}` },
+  { id: "username", rotulo: "@Perfil", padrao: true, fn: (i) => `@${escUser(i.username)}` },
+  { id: "link", rotulo: "Link Instagram", padrao: true, fn: (i) => `https://instagram.com/${escUser(i.username)}` },
   { id: "nome", rotulo: "Nome", padrao: true, fn: (i) => i.nome || "" },
   { id: "seguidores", rotulo: "Seguidores", padrao: true, fn: (i) => i.seguidores ?? "" },
   { id: "mediana_views", rotulo: "Mediana Views", padrao: true, fn: (i) => i.mediana_views ?? "" },
@@ -502,8 +530,8 @@ const COLUNAS_EXPORT_INFLU = [
 ];
 
 const COLUNAS_EXPORT_PERFIS = [
-  { id: "username", rotulo: "@Perfil", padrao: true, fn: (p) => `@${p.username}` },
-  { id: "link", rotulo: "Link Instagram", padrao: true, fn: (p) => `https://instagram.com/${p.username}` },
+  { id: "username", rotulo: "@Perfil", padrao: true, fn: (p) => `@${escUser(p.username)}` },
+  { id: "link", rotulo: "Link Instagram", padrao: true, fn: (p) => `https://instagram.com/${escUser(p.username)}` },
   { id: "nome_marca", rotulo: "Marca", padrao: true, fn: (p) => p.nome_marca || "" },
   { id: "tipo", rotulo: "Tipo", padrao: true, fn: (p) => p.tipo || "" },
   { id: "monitorar", rotulo: "Monitorar", padrao: true, fn: (p) => (p.monitorar ? "SIM" : "NAO") },
@@ -600,18 +628,31 @@ function atualizarListaExportacao() {
   document.getElementById("exp-contagem").textContent = String(selecionados.length);
 
   const box = document.getElementById("exp-lista-perfis");
+  box.textContent = "";
   if (!itens.length) {
-    box.innerHTML = '<span class="muted">Nenhum perfil corresponde aos filtros escolhidos.</span>';
+    const vazio = document.createElement("span");
+    vazio.className = "muted";
+    vazio.textContent = "Nenhum perfil corresponde aos filtros escolhidos.";
+    box.appendChild(vazio);
     return;
   }
-  box.innerHTML = itens
-    .slice(0, 200)
-    .map((x) => {
-      const marcado = !exportDesmarcados.has(x.username);
-      const extra = exportTipoAtual === "influenciadoras" && x.nota_ia != null ? ` (${x.nota_ia})` : "";
-      return `<label class="check-label"><input type="checkbox" ${marcado ? "checked" : ""} onchange="togglePerfilExport('${x.username}', this.checked)" /> @${x.username}${extra}</label>`;
-    })
-    .join("");
+
+  for (const x of itens.slice(0, 200)) {
+    const uname = String(x.username || "");
+    const label = document.createElement("label");
+    label.className = "check-label";
+
+    const chk = document.createElement("input");
+    chk.type = "checkbox";
+    chk.checked = !exportDesmarcados.has(uname);
+    chk.addEventListener("change", () => togglePerfilExport(uname, chk.checked));
+
+    const extra =
+      exportTipoAtual === "influenciadoras" && x.nota_ia != null ? ` (${Number(x.nota_ia)})` : "";
+    label.appendChild(chk);
+    label.appendChild(document.createTextNode(` @${uname}${extra}`));
+    box.appendChild(label);
+  }
 }
 
 function togglePerfilExport(username, checked) {
@@ -730,7 +771,7 @@ function _primeiroNome(item) {
       return primeiro.charAt(0).toUpperCase() + primeiro.slice(1).toLowerCase();
     }
   }
-  return `@${item.username}`;
+  return `@${escUser(item.username)}`;
 }
 
 function _sortear(lista) {
@@ -785,13 +826,13 @@ function renderizarModelosSalvos() {
       (m, idx) => `
       <div class="card" style="padding:12px; background: var(--surface-2);">
         <div class="topbar">
-          <strong>${m.titulo}</strong>
+          <strong>${esc(m.titulo)}</strong>
           <div class="actions">
-            <button type="button" class="btn btn-secondary btn-sm" onclick="usarModeloSalvo(${idx})">Usar agora</button>
-            <button type="button" class="btn btn-danger btn-sm" onclick="excluirModeloSalvo(${idx})">Excluir</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="usarModeloSalvo(${Number(idx)})">Usar agora</button>
+            <button type="button" class="btn btn-danger btn-sm" onclick="excluirModeloSalvo(${Number(idx)})">Excluir</button>
           </div>
         </div>
-        <p class="muted" style="white-space: pre-wrap;">${m.texto}</p>
+        <p class="muted" style="white-space: pre-wrap;">${esc(m.texto)}</p>
       </div>`
     )
     .join("");
@@ -857,6 +898,11 @@ async function carregarConfigConviteNuvem() {
 
 async function salvarMensagemOficialNuvem() {
   if (!orgAtual) return;
+  const targetOrg = obterOrgEscrita();
+  if (!targetOrg) {
+    alert("Selecione uma agencia especifica para salvar a mensagem oficial.");
+    return;
+  }
   const texto = formatarParagrafosConvite(document.getElementById("convite-texto").value);
   if (!texto) {
     alert("Escreva a mensagem antes de salvar na nuvem.");
@@ -865,7 +911,7 @@ async function salvarMensagemOficialNuvem() {
   const fb = document.getElementById("convite-feedback");
   fb.textContent = "Salvando mensagem oficial na nuvem...";
   try {
-    await apiFetch(`/api/config/convite/${orgAtual.id}`, {
+    await apiFetch(`/api/config/convite/${targetOrg}`, {
       method: "PUT",
       body: JSON.stringify({
         mensagem_oficial: texto,
@@ -1062,7 +1108,7 @@ async function inicializarAppLogado(sessao) {
       wrapSel.classList.remove("hidden");
       sel.innerHTML =
         `<option value="todas">Todas as agencias (todos os leads)</option>` +
-        listaOrgs.map((o) => `<option value="${o.id}">${o.nome} (${o.plano})</option>`).join("");
+        listaOrgs.map((o) => `<option value="${esc(o.id)}">${esc(o.nome)} (${esc(o.plano)})</option>`).join("");
       orgAtual = {
         id: "todas",
         nome: "Todas as agencias",
@@ -1081,17 +1127,6 @@ async function inicializarAppLogado(sessao) {
       : `Org: ${orgAtual.nome} (${orgAtual.plano})`;
     aplicarVisibilidadeModulos(orgAtual.modulos_ativos);
 
-    // Sincroniza sessao (ja autenticada com 2FA) com a Extensao Sonar IG
-    const dadosExt = {
-      access_token: sessao.access_token,
-      email: sessao.user.email,
-      org_id: ehSuperAdmin ? "todas" : orgAtual.id,
-      org_nome: ehSuperAdmin ? "Gerente Geral" : orgAtual.nome,
-    };
-    try {
-      localStorage.setItem("sonar_ext_bridge", JSON.stringify(dadosExt));
-    } catch {}
-    window.postMessage({ tipo: "SONAR_IG_SYNC_SESSAO", sessao: dadosExt }, window.location.origin);
     await carregarConfigConviteNuvem();
     await carregarDadosOrganizacao();
     if (intervaloAtualizacao) clearInterval(intervaloAtualizacao);
@@ -1158,12 +1193,15 @@ document.getElementById("form-editar-perfil").addEventListener("submit", async (
   e.preventDefault();
   if (!orgAtual) return;
   const perfilId = Number(document.getElementById("edit-perfil-id").value);
+  const perfil = cachePerfis.find((p) => Number(p.id) === perfilId);
+  const targetOrg = obterOrgEscrita(perfil);
+  if (!targetOrg) return;
   const username = document.getElementById("edit-perfil-user").value.trim();
   const nomeMarca = document.getElementById("edit-perfil-marca").value.trim();
   const tipo = document.getElementById("edit-perfil-tipo").value;
   const monitorar = document.getElementById("edit-perfil-monitorar").checked;
   try {
-    await apiFetch(`/api/perfis/${orgAtual.id}/${perfilId}`, {
+    await apiFetch(`/api/perfis/${targetOrg}/${perfilId}`, {
       method: "PATCH",
       body: JSON.stringify({
         username,
@@ -1328,7 +1366,7 @@ async function carregarAdminUsuarios() {
       .join("");
   } catch (err) {
     const tbody = document.getElementById("tabela-admin-users");
-    if (tbody) tbody.innerHTML = `<tr><td colspan="3" class="muted">Erro: ${err.message}</td></tr>`;
+    if (tbody) tbody.innerHTML = `<tr><td colspan="3" class="muted">Erro: ${esc(err.message)}</td></tr>`;
   }
 }
 
@@ -1354,7 +1392,7 @@ async function carregarAdminOrgs() {
     const orgs = data.organizacoes || [];
     const sel = document.getElementById("admin-user-org");
     sel.innerHTML = orgs
-      .map((o) => `<option value="${o.id}">${o.nome} (${o.plano})</option>`)
+      .map((o) => `<option value="${esc(o.id)}">${esc(o.nome)} (${esc(o.plano)})</option>`)
       .join("");
 
     const tbody = document.getElementById("tabela-admin-orgs");

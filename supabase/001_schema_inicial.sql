@@ -4,9 +4,9 @@
 -- Execute no SQL Editor do seu projeto Supabase.
 -- =============================================================================
 
--- 1. Schema privado para funcoes auxiliares de RLS (nao exposto na API publica)
+-- 1. Schema privado reservado para rotinas internas do servidor
 create schema if not exists private;
-grant usage on schema private to authenticated;
+revoke usage on schema private from public, anon, authenticated;
 
 -- 2. Organizacoes (clientes/workspaces, incluindo sua agencia interna)
 create table if not exists public.organizacoes (
@@ -17,6 +17,9 @@ create table if not exists public.organizacoes (
   modulos_ativos text[] not null default array['rastreador', 'influenciadoras'],
   limite_perfis integer not null default 300 check (limite_perfis >= 0),
   limite_buscas_dia integer not null default 50 check (limite_buscas_dia >= 0),
+  config_convite jsonb not null default '{}'::jsonb,
+  gsheet_webapp_url text,
+  gsheet_webapp_key_enc text,
   ativo boolean not null default true,
   criado_em timestamptz not null default now()
 );
@@ -49,14 +52,13 @@ as $$
   );
 $$;
 
-revoke execute on function private.pertence_organizacao(uuid) from public, anon;
-grant execute on function private.pertence_organizacao(uuid) to authenticated;
+revoke execute on function private.pertence_organizacao(uuid) from public, anon, authenticated;
 
 -- 4. Modulo Rastreador IG: perfis monitorados
 create table if not exists public.perfis_monitorados (
   id bigint generated always as identity primary key,
   org_id uuid not null references public.organizacoes(id) on delete cascade,
-  username text not null,
+  username text not null check (username ~ '^[a-z0-9._]{2,60}$'),
   nome_marca text,
   tipo text not null default 'marca' check (tipo in ('marca', 'dono', 'concorrente')),
   monitorar boolean not null default true,
@@ -91,7 +93,7 @@ create index if not exists posts_detectados_perfil_idx on public.posts_detectado
 create table if not exists public.influenciadoras (
   id bigint generated always as identity primary key,
   org_id uuid not null references public.organizacoes(id) on delete cascade,
-  username text not null,
+  username text not null check (username ~ '^[a-z0-9._]{2,60}$'),
   nome text,
   seguidores integer,
   mediana_views integer,
@@ -144,8 +146,33 @@ create table if not exists public.workers_status (
 create index if not exists workers_status_org_idx on public.workers_status (org_id);
 
 -- =============================================================================
--- ROW LEVEL SECURITY (RLS) EM TODAS AS TABELAS
+-- TABELAS DE SEGURANCA DO SERVIDOR E BLOQUEIO TOTAL DE ACESSO DIRETO (A2, C1)
 -- =============================================================================
+
+create table if not exists public.seguranca_2fa (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  totp_secret_enc text,
+  totp_enabled boolean not null default false,
+  ultimo_passo_totp bigint not null default 0,
+  sessao_versao integer not null default 1,
+  atualizado_em timestamptz not null default now()
+);
+
+create table if not exists public.seguranca_sessoes (
+  jti text primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  tipo text not null check (tipo in ('pre_auth', 'session')),
+  sessao_versao integer not null default 1,
+  totp_pending_enc text,
+  revogado boolean not null default false,
+  expira_em timestamptz not null,
+  criado_em timestamptz not null default now()
+);
+
+create index if not exists seguranca_sessoes_user_idx
+  on public.seguranca_sessoes (user_id, tipo);
+create index if not exists seguranca_sessoes_expira_idx
+  on public.seguranca_sessoes (expira_em);
 
 alter table public.organizacoes enable row level security;
 alter table public.membros_organizacao enable row level security;
@@ -154,49 +181,13 @@ alter table public.posts_detectados enable row level security;
 alter table public.influenciadoras enable row level security;
 alter table public.fila_tarefas enable row level security;
 alter table public.workers_status enable row level security;
+alter table public.seguranca_2fa enable row level security;
+alter table public.seguranca_sessoes enable row level security;
 
--- Organizacoes: usuario ve apenas as organizacoes das quais e membro
-drop policy if exists "org_select_membro" on public.organizacoes;
-create policy "org_select_membro" on public.organizacoes
-  for select to authenticated
-  using ((select private.pertence_organizacao(id)));
-
--- Membros: usuario ve apenas seus proprios vinculos
-drop policy if exists "membros_select_proprio" on public.membros_organizacao;
-create policy "membros_select_proprio" on public.membros_organizacao
-  for select to authenticated
-  using (user_id = (select auth.uid()));
-
--- Perfis monitorados
-drop policy if exists "perfis_all_membro" on public.perfis_monitorados;
-create policy "perfis_all_membro" on public.perfis_monitorados
-  for all to authenticated
-  using ((select private.pertence_organizacao(org_id)))
-  with check ((select private.pertence_organizacao(org_id)));
-
--- Posts detectados
-drop policy if exists "posts_all_membro" on public.posts_detectados;
-create policy "posts_all_membro" on public.posts_detectados
-  for all to authenticated
-  using ((select private.pertence_organizacao(org_id)))
-  with check ((select private.pertence_organizacao(org_id)));
-
--- Influenciadoras
-drop policy if exists "influenciadoras_all_membro" on public.influenciadoras;
-create policy "influenciadoras_all_membro" on public.influenciadoras
-  for all to authenticated
-  using ((select private.pertence_organizacao(org_id)))
-  with check ((select private.pertence_organizacao(org_id)));
-
--- Fila de tarefas
-drop policy if exists "tarefas_all_membro" on public.fila_tarefas;
-create policy "tarefas_all_membro" on public.fila_tarefas
-  for all to authenticated
-  using ((select private.pertence_organizacao(org_id)))
-  with check ((select private.pertence_organizacao(org_id)));
-
--- Workers status
-drop policy if exists "workers_select_membro" on public.workers_status;
-create policy "workers_select_membro" on public.workers_status
-  for select to authenticated
-  using ((select private.pertence_organizacao(org_id)));
+-- Zero policies para anon/authenticated + REVOKE total: apenas o backend (service_role) acessa o banco.
+revoke all on all tables in schema public from public, anon, authenticated;
+revoke all on all sequences in schema public from public, anon, authenticated;
+revoke all on all routines in schema public from public, anon, authenticated;
+alter default privileges in schema public revoke all on tables from public, anon, authenticated;
+alter default privileges in schema public revoke all on sequences from public, anon, authenticated;
+alter default privileges in schema public revoke all on routines from public, anon, authenticated;

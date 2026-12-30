@@ -60,11 +60,14 @@ document.getElementById("btn-entrar").addEventListener("click", async () => {
     });
     const meData = await meResp.json().catch(() => ({}));
     const org = (meData.organizacoes || [])[0];
+    if (!org || !org.id) {
+      throw new Error("Nenhuma agencia ativa vinculada a este usuario.");
+    }
     const sessao = {
       access_token: verData.access_token,
       email,
-      org_id: meData.super_admin ? "todas" : (org ? org.id : ""),
-      org_nome: meData.super_admin ? "Gerente Geral" : (org ? org.nome : "Agencia"),
+      org_id: org.id,
+      org_nome: org.nome || "Agencia",
     };
     chrome.storage.local.set({ sonar_sessao: sessao }, () => {
       msg.textContent = "";
@@ -76,5 +79,16 @@ document.getElementById("btn-entrar").addEventListener("click", async () => {
 });
 
 document.getElementById("btn-sair").addEventListener("click", () => {
-  chrome.storage.local.remove(["sonar_sessao"], () => atualizarTela(null));
+  chrome.storage.local.get(["sonar_sessao"], async (res) => {
+    const sessao = res.sonar_sessao;
+    if (sessao && sessao.access_token) {
+      try {
+        await fetch(`${API_URL}/api/auth/logout`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${sessao.access_token}` },
+        });
+      } catch {}
+    }
+    chrome.storage.local.remove(["sonar_sessao"], () => atualizarTela(null));
+  });
 });

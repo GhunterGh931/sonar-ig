@@ -1,66 +1,195 @@
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import json
 import re
 from typing import Any
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .auth import (
     exigir_usuario_autenticado,
     exigir_worker_autenticado,
     get_supabase,
 )
-from .config import settings
+from .config import Settings, settings, validar_configuracao_producao
 from .security import (
+    USERNAME_IG_RE,
     autenticar_senha_supabase,
+    cifrar_segredo,
     controle_brute_force,
+    decifrar_segredo,
+    eh_uuid_valido,
     extrair_ip_cliente,
     gerar_qr_code_data_uri,
     gerar_segredo_totp,
     gerar_token_assinado,
+    limpar_totp_legado_app_metadata,
+    neutralizar_formula_planilha,
+    obter_estado_2fa_banco,
+    registrar_sessao_banco,
     registro_revogacao,
     sanitizar_username_ig,
     validar_token_assinado,
-    verificar_codigo_totp,
-)
-
-app = FastAPI(title=settings.app_name, version="0.4.0")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=list(settings.cors_origins),
-    allow_origin_regex=r"^(chrome-extension://.*|moz-extension://.*|https://(www\.)?instagram\.com)$",
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Worker-Token"],
+    verificar_e_obter_passo_totp,
 )
 
 MAX_BODY_USUARIO_BYTES = 1 * 1024 * 1024  # 1 MB
 MAX_BODY_WORKER_BYTES = 4 * 1024 * 1024   # 4 MB
+MAX_FILA_PENDENTE_POR_ORG = 20
+
+TIPOS_TAREFA_VALIDOS: dict[str, set[str]] = {
+    "rastreador": {
+        "rodada_completa",
+        "rodada_fds",
+        "teste_5_perfis",
+        "carrossel_aprovados",
+        "analisar_ajustes",
+        "panorama_alunos",
+    },
+    "influenciadoras": {
+        "busca_hibrida",
+        "busca_personalizada",
+        "avaliar_candidatas",
+        "treinar_padrao",
+        "treinar_planilha",
+        "ensinar_referencias",
+        "enviar_gsheet",
+    },
+}
+
+TAREFAS_EXIGEM_ADMIN = {
+    "carrossel_aprovados",
+    "treinar_padrao",
+    "treinar_planilha",
+    "ensinar_referencias",
+}
 
 
-@app.middleware("http")
-async def adicionar_headers_e_limites_seguranca(request: Request, call_next):
-    limite = (
-        MAX_BODY_WORKER_BYTES
-        if request.url.path.startswith("/api/worker/")
-        else MAX_BODY_USUARIO_BYTES
-    )
-    cl = request.headers.get("content-length")
-    if cl and cl.isdigit() and int(cl) > limite:
-        return JSONResponse(
-            status_code=413,
-            content={"detail": "Payload excede o limite maximo permitido."},
+class _PayloadTooLargeError(Exception):
+    pass
+
+
+class _LimitePayloadESegurancaMiddleware:
+    """
+    Middleware ASGI puro que intercepta bytes reais de streaming/chunked (sem depender de Content-Length)
+    e injeta cabecalhos de seguranca em todas as respostas HTTP.
+    """
+
+    def __init__(self, app_asgi: Any) -> None:
+        self.app = app_asgi
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path") or "")
+        limite = (
+            MAX_BODY_WORKER_BYTES
+            if path.startswith("/api/worker/")
+            else MAX_BODY_USUARIO_BYTES
         )
-    response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    if request.url.path.startswith("/api/auth"):
-        response.headers["Cache-Control"] = "no-store"
-    return response
+
+        for k, v in scope.get("headers") or []:
+            if k.lower() == b"content-length":
+                try:
+                    if int(v.decode("ascii")) > limite:
+                        resp = JSONResponse(
+                            status_code=413,
+                            content={"detail": "Payload excede o limite maximo permitido."},
+                        )
+                        await resp(scope, receive, send)
+                        return
+                except ValueError:
+                    resp = JSONResponse(
+                        status_code=400,
+                        content={"detail": "Cabecalho Content-Length invalido."},
+                    )
+                    await resp(scope, receive, send)
+                    return
+
+        bytes_recebidos = 0
+
+        async def receive_com_limite() -> dict[str, Any]:
+            nonlocal bytes_recebidos
+            mensagem = await receive()
+            if mensagem.get("type") == "http.request":
+                corpo = mensagem.get("body", b"") or b""
+                bytes_recebidos += len(corpo)
+                if bytes_recebidos > limite:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Payload excede o limite maximo permitido.",
+                    )
+            return mensagem
+
+        async def send_com_headers(mensagem: dict[str, Any]) -> None:
+            if mensagem.get("type") == "http.response.start":
+                hdrs = list(mensagem.get("headers") or [])
+                nomes = {h[0].lower() for h in hdrs}
+                extras = [
+                    (b"x-content-type-options", b"nosniff"),
+                    (b"x-frame-options", b"DENY"),
+                    (b"referrer-policy", b"no-referrer"),
+                ]
+                if path.startswith("/api/auth"):
+                    extras.append((b"cache-control", b"no-store"))
+                for ek, ev in extras:
+                    if ek not in nomes:
+                        hdrs.append((ek, ev))
+                mensagem = {**mensagem, "headers": hdrs}
+            await send(mensagem)
+
+        try:
+            await self.app(scope, receive_com_limite, send_com_headers)
+        except _PayloadTooLargeError:
+            resp = JSONResponse(
+                status_code=413,
+                content={"detail": "Payload excede o limite maximo permitido."},
+            )
+            await resp(scope, receive, send_com_headers)
+
+
+def criar_app(cfg: Settings = settings) -> FastAPI:
+    validar_configuracao_producao(cfg)
+    em_producao = (cfg.app_env or "").strip().lower() == "production"
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        validar_configuracao_producao(cfg)
+        yield
+
+    application = FastAPI(
+        title=cfg.app_name,
+        version="0.5.0",
+        docs_url=None if em_producao else "/docs",
+        redoc_url=None,
+        openapi_url=None if em_producao else "/openapi.json",
+        lifespan=lifespan,
+    )
+
+    origens = list(cfg.cors_origins)
+    if cfg.chrome_extension_id:
+        origens.append(f"chrome-extension://{cfg.chrome_extension_id}")
+
+    application.add_middleware(_LimitePayloadESegurancaMiddleware)
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=origens,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Worker-Token"],
+    )
+
+    application.include_router(router)
+    return application
+
+
+router = APIRouter()
 
 
 class StrictModel(BaseModel):
@@ -80,12 +209,14 @@ class Verificar2FARequest(StrictModel):
 class CriarOrgRequest(StrictModel):
     nome: str = Field(min_length=2, max_length=80)
     plano: str = Field(default="interno", pattern="^(interno|starter|pro|agencia)$")
-    modulos_ativos: list[str] = Field(default_factory=lambda: ["rastreador", "influenciadoras"], max_length=5)
+    modulos_ativos: list[str] = Field(
+        default_factory=lambda: ["rastreador", "influenciadoras"], max_length=5
+    )
 
 
 class AdminCriarUsuarioRequest(StrictModel):
     email: str = Field(min_length=5, max_length=120)
-    senha: str = Field(min_length=6, max_length=100)
+    senha: str = Field(min_length=12, max_length=128)
     org_id: str = Field(min_length=2, max_length=64)
     papel: str = Field(default="membro", pattern="^(dono|admin|membro)$")
 
@@ -96,11 +227,54 @@ class AdminAtualizarOrgRequest(StrictModel):
     modulos_ativos: list[str] | None = Field(default=None, max_length=5)
 
 
+def _validar_linhas_sem_flag(texto: str, nome_campo: str) -> None:
+    for parte in re.split(r"[\r\n,]+", texto):
+        item = parte.strip()
+        if not item:
+            continue
+        if item.startswith("-"):
+            raise ValueError(f"Valor invalido em '{nome_campo}': opcoes iniciadas por '-' nao sao permitidas.")
+
+
 class CriarTarefaRequest(StrictModel):
     org_id: str = Field(min_length=2, max_length=64)
     modulo: str = Field(pattern="^(rastreador|influenciadoras)$")
     tipo_tarefa: str = Field(min_length=2, max_length=80)
     parametros: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validar_tipo_e_parametros(self) -> "CriarTarefaRequest":
+        permitidos = TIPOS_TAREFA_VALIDOS.get(self.modulo, set())
+        if self.tipo_tarefa not in permitidos:
+            raise ValueError(f"Tipo de tarefa '{self.tipo_tarefa}' nao permitido para '{self.modulo}'.")
+
+        raw = json.dumps(self.parametros, ensure_ascii=False)
+        if len(raw.encode("utf-8")) > 16_384:
+            raise ValueError("Parametros da tarefa excedem o limite de 16 KB.")
+
+        p = self.parametros
+        if "modo" in p and p["modo"] not in ("hibrido", "api", "navegador"):
+            raise ValueError("Modo de busca invalido.")
+        for campo_num in ("quantidade", "max_perfis"):
+            if campo_num in p:
+                val = p[campo_num]
+                if isinstance(val, bool) or not isinstance(val, int) or not (1 <= val <= 50):
+                    raise ValueError(f"Campo '{campo_num}' deve ser inteiro entre 1 e 50.")
+
+        for campo_lista in ("boas", "ruins", "lista"):
+            if campo_lista in p and p[campo_lista] is not None:
+                s = str(p[campo_lista])
+                if len(s) > 8_000:
+                    raise ValueError(f"Campo '{campo_lista}' muito longo.")
+                _validar_linhas_sem_flag(s, campo_lista)
+
+        for campo_txt in ("obs", "melhoria"):
+            if campo_txt in p and p[campo_txt] is not None:
+                s = str(p[campo_txt]).strip()
+                if len(s) > 500 or s.startswith("-"):
+                    raise ValueError(f"Campo '{campo_txt}' invalido.")
+
+        return self
 
 
 class CriarPerfilRequest(StrictModel):
@@ -144,35 +318,7 @@ MENSAGEM_CONVITE_PADRAO = "\n\n".join(
 )
 
 
-def _resolver_org_real(sb: Any, org_id: str) -> str:
-    if org_id != "todas":
-        return org_id
-    orgs = (
-        sb.table("organizacoes")
-        .select("id")
-        .eq("ativo", True)
-        .order("criado_em")
-        .limit(1)
-        .execute()
-        .data
-    )
-    return orgs[0]["id"] if orgs else "global"
-
-
-def _ler_config_convite(sb: Any, org_id: str) -> dict[str, Any]:
-    alvo = _resolver_org_real(sb, org_id)
-    chave = f"config-convite-{alvo}"
-    res = (
-        sb.table("workers_status")
-        .select("detalhes")
-        .eq("worker_id", chave)
-        .limit(1)
-        .execute()
-    )
-    if res.data and isinstance(res.data[0].get("detalhes"), dict):
-        det = res.data[0]["detalhes"]
-        if det.get("mensagem_oficial"):
-            return det
+def _config_convite_default() -> dict[str, Any]:
     return {
         "mensagem_oficial": MENSAGEM_CONVITE_PADRAO,
         "marca": "Cheirin Bão",
@@ -182,12 +328,39 @@ def _ler_config_convite(sb: Any, org_id: str) -> dict[str, Any]:
     }
 
 
+def _ler_config_convite(sb: Any, org_id: str) -> dict[str, Any]:
+    if org_id == "todas":
+        orgs = (
+            sb.table("organizacoes")
+            .select("config_convite")
+            .eq("ativo", True)
+            .order("criado_em")
+            .limit(1)
+            .execute()
+            .data
+        )
+    else:
+        orgs = (
+            sb.table("organizacoes")
+            .select("config_convite")
+            .eq("id", org_id)
+            .limit(1)
+            .execute()
+            .data
+        )
+    if orgs and isinstance(orgs[0].get("config_convite"), dict):
+        cfg = orgs[0]["config_convite"]
+        if cfg.get("mensagem_oficial"):
+            return cfg
+    return _config_convite_default()
+
+
 class AtualizarInfluenciadoraRequest(StrictModel):
     status: str = Field(pattern="^(sugerida|aprovada|descartada|convidada|visitou)$")
     motivo_descarte: str | None = Field(default=None, max_length=300)
 
 
-class WorkerHeartbeatRequest(BaseModel):
+class WorkerHeartbeatRequest(StrictModel):
     worker_id: str = Field(min_length=2, max_length=100)
     org_id: str | None = Field(default=None, max_length=64)
     nome_maquina: str = Field(min_length=1, max_length=120)
@@ -195,21 +368,30 @@ class WorkerHeartbeatRequest(BaseModel):
     status: str = Field(default="online", pattern="^(online|ocupado|pausado|offline)$")
     detalhes: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("worker_id")
+    @classmethod
+    def _bloquear_prefixo_reservado(cls, v: str) -> str:
+        limpo = v.strip()
+        if limpo.lower().startswith("config-"):
+            raise ValueError("Prefixo 'config-' reservado pelo sistema.")
+        return limpo
 
-class WorkerProgressoRequest(BaseModel):
+
+class WorkerProgressoRequest(StrictModel):
     progresso: int = Field(default=10, ge=0, le=100)
     log_resumo: str = Field(default="", max_length=500)
     resultado: dict[str, Any] = Field(default_factory=dict)
 
 
-class WorkerConcluirRequest(BaseModel):
+class WorkerConcluirRequest(StrictModel):
     status: str = Field(pattern="^(concluida|erro)$")
     progresso: int = Field(default=100, ge=0, le=100)
     log_resumo: str = Field(default="", max_length=1000)
     resultado: dict[str, Any] = Field(default_factory=dict)
+    worker_id: str | None = Field(default=None, max_length=100)
 
 
-class WorkerInfluenciadoraItem(BaseModel):
+class WorkerInfluenciadoraItem(StrictModel):
     username: str = Field(min_length=2, max_length=60)
     nome: str | None = Field(default=None, max_length=160)
     seguidores: int | None = Field(default=None, ge=0, le=500_000_000)
@@ -221,14 +403,27 @@ class WorkerInfluenciadoraItem(BaseModel):
     motivo_descarte: str | None = Field(default=None, max_length=300)
     origem: str = Field(default="hibrido", max_length=40)
 
+    @field_validator("username")
+    @classmethod
+    def _validar_username_estrito(cls, v: str) -> str:
+        limpo = (v or "").strip().lstrip("@").strip("/").lower()
+        if not USERNAME_IG_RE.match(limpo):
+            raise ValueError("Username invalido no lote do worker.")
+        return limpo
 
-class WorkerLoteInfluenciadorasRequest(BaseModel):
+
+class WorkerLoteInfluenciadorasRequest(StrictModel):
     org_id: str = Field(min_length=2, max_length=64)
+    lido_em: str | None = Field(default=None, max_length=64)
     itens: list[WorkerInfluenciadoraItem] = Field(default_factory=list, max_length=500)
 
 
 def _eh_super_admin(usuario: dict[str, Any]) -> bool:
-    return (usuario.get("email") or "").strip().lower() in settings.super_admin_emails
+    uid = (usuario.get("id") or "").strip().lower()
+    if uid and uid in settings.super_admin_user_ids:
+        return True
+    email = (usuario.get("email") or "").strip().lower()
+    return bool(email and email in settings.super_admin_emails)
 
 
 def _exigir_super_admin(usuario: dict[str, Any]) -> None:
@@ -239,25 +434,58 @@ def _exigir_super_admin(usuario: dict[str, Any]) -> None:
         )
 
 
+def _exigir_papel(membro: dict[str, Any], papeis_permitidos: set[str]) -> None:
+    papel = str(membro.get("papel") or "").lower()
+    if papel not in papeis_permitidos and papel != "gerente":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Seu papel nesta agencia nao permite executar esta operacao.",
+        )
+
+
 def _garantir_membro(
-    sb: Any, org_id: str, usuario: dict[str, Any]
+    sb: Any,
+    org_id: str,
+    usuario: dict[str, Any],
+    *,
+    modulo_exigido: str | None = None,
+    escrita: bool = False,
 ) -> dict[str, Any]:
-    if _eh_super_admin(usuario):
-        if org_id == "todas":
-            return {
-                "org_id": "todas",
-                "papel": "gerente",
-                "organizacoes": {
-                    "id": "todas",
-                    "nome": "Todas as agencias",
-                    "plano": "agencia",
-                    "modulos_ativos": ["rastreador", "influenciadoras"],
-                    "ativo": True,
-                },
-            }
+    eh_gerente = _eh_super_admin(usuario)
+
+    if org_id == "todas":
+        if not eh_gerente:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Sem permissao para visualizar todas as organizacoes.",
+            )
+        if escrita:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Selecione uma agencia especifica para gravar alteracoes.",
+            )
+        return {
+            "org_id": "todas",
+            "papel": "gerente",
+            "organizacoes": {
+                "id": "todas",
+                "nome": "Todas as agencias",
+                "plano": "agencia",
+                "modulos_ativos": ["rastreador", "influenciadoras"],
+                "ativo": True,
+            },
+        }
+
+    if not eh_uuid_valido(org_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Identificador de organizacao invalido.",
+        )
+
+    if eh_gerente:
         org_res = (
             sb.table("organizacoes")
-            .select("id, nome, plano, modulos_ativos, ativo")
+            .select("*")
             .eq("id", org_id)
             .limit(1)
             .execute()
@@ -268,25 +496,38 @@ def _garantir_membro(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Organizacao nao encontrada.",
             )
-        return {"org_id": org_id, "papel": "gerente", "organizacoes": org}
+        vinculo = {"org_id": org_id, "papel": "gerente", "organizacoes": org}
+    else:
+        membro_res = (
+            sb.table("membros_organizacao")
+            .select("org_id, papel, organizacoes(*)")
+            .eq("org_id", org_id)
+            .eq("user_id", usuario["id"])
+            .limit(1)
+            .execute()
+        )
+        if not membro_res.data:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Sem permissao nesta organizacao.",
+            )
+        vinculo = membro_res.data[0]
+        org = vinculo.get("organizacoes") or {}
 
-    membro = (
-        sb.table("membros_organizacao")
-        .select("org_id, papel, organizacoes(id, nome, plano, modulos_ativos, ativo)")
-        .eq("org_id", org_id)
-        .eq("user_id", usuario["id"])
-        .limit(1)
-        .execute()
-    )
-    if not membro.data:
+    if not org or not org.get("ativo"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Sem permissao nesta organizacao.",
+            detail="Esta agencia esta bloqueada ou inativa.",
         )
-    return membro.data[0]
+    if modulo_exigido and modulo_exigido not in (org.get("modulos_ativos") or []):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Modulo '{modulo_exigido}' nao esta ativo nesta agencia.",
+        )
+    return vinculo
 
 
-@app.get("/health")
+@router.get("/health")
 def health() -> dict[str, Any]:
     return {
         "ok": True,
@@ -298,15 +539,20 @@ def health() -> dict[str, Any]:
     }
 
 
-@app.post("/api/auth/login")
+@router.post("/api/auth/login")
 def auth_login(body: LoginRequest, request: Request) -> dict[str, Any]:
     ip = extrair_ip_cliente(request)
     email = body.email.strip().lower()
-    controle_brute_force.verificar_bloqueio(ip, email)
+    slot = controle_brute_force.reservar_tentativa(ip, email)
 
-    user = autenticar_senha_supabase(email, body.senha)
+    try:
+        user = autenticar_senha_supabase(email, body.senha)
+    except HTTPException:
+        controle_brute_force.confirmar_sucesso(ip, email, slot)
+        raise
+
     if not user:
-        bloqueou, restantes = controle_brute_force.registrar_falha(ip, email)
+        bloqueou, restantes = controle_brute_force.confirmar_falha(ip, email)
         if bloqueou:
             mins = max(1, settings.login_bloqueio_segundos // 60)
             raise HTTPException(
@@ -319,35 +565,45 @@ def auth_login(body: LoginRequest, request: Request) -> dict[str, Any]:
             detail=f"E-mail ou senha invalidos. Tentativas restantes antes do bloqueio de 5 min: {restantes}.",
         )
 
-    controle_brute_force.limpar_falhas(ip, email)
+    controle_brute_force.confirmar_sucesso(ip, email, slot)
     sb = get_supabase()
-    admin_user = sb.auth.admin.get_user_by_id(user["id"]).user
-    app_meta = dict(getattr(admin_user, "app_metadata", None) or {})
-    totp_enabled = bool(app_meta.get("totp_enabled") and app_meta.get("totp_secret"))
+    limpar_totp_legado_app_metadata(sb, user["id"], user.get("app_metadata"))
 
+    est_2fa = obter_estado_2fa_banco(sb, user["id"])
+    totp_enabled = bool(est_2fa.get("totp_enabled") and est_2fa.get("totp_secret_enc"))
+    versao_sessao = int(est_2fa.get("sessao_versao") or 1)
+
+    segredo_novo = gerar_segredo_totp() if not totp_enabled else None
     pre_auth_token = gerar_token_assinado(
         {
             "typ": "pre_auth",
             "sub": user["id"],
             "email": user["email"],
             "setup": not totp_enabled,
+            "ver": versao_sessao,
         },
         ttl_segundos=300,
     )
+    pre_payload = validar_token_assinado(pre_auth_token, tipo_esperado="pre_auth")
+    registrar_sessao_banco(
+        sb,
+        jti=str(pre_payload["jti"]),
+        user_id=user["id"],
+        tipo="pre_auth",
+        ttl_segundos=300,
+        sessao_versao=versao_sessao,
+        totp_pending_plain=segredo_novo,
+    )
 
-    if not totp_enabled:
-        segredo = app_meta.get("totp_pending_secret") or gerar_segredo_totp()
-        if app_meta.get("totp_pending_secret") != segredo:
-            app_meta["totp_pending_secret"] = segredo
-            sb.auth.admin.update_user_by_id(user["id"], {"app_metadata": app_meta})
-        qr_data_uri = gerar_qr_code_data_uri(user["email"], segredo, issuer=settings.app_name)
+    if not totp_enabled and segredo_novo:
+        qr_data_uri = gerar_qr_code_data_uri(user["email"], segredo_novo, issuer=settings.app_name)
         return {
             "requires_2fa": True,
             "requires_2fa_setup": True,
             "pre_auth_token": pre_auth_token,
             "email": user["email"],
             "qr_code_data_uri": qr_data_uri,
-            "chave_manual": segredo,
+            "chave_manual": segredo_novo,
         }
 
     return {
@@ -358,7 +614,7 @@ def auth_login(body: LoginRequest, request: Request) -> dict[str, Any]:
     }
 
 
-@app.post("/api/auth/2fa/verificar")
+@router.post("/api/auth/2fa/verificar")
 def auth_verificar_2fa(body: Verificar2FARequest, request: Request) -> dict[str, Any]:
     ip = extrair_ip_cliente(request)
     try:
@@ -371,17 +627,49 @@ def auth_verificar_2fa(body: Verificar2FARequest, request: Request) -> dict[str,
 
     user_id = str(pre["sub"])
     email = str(pre["email"]).strip().lower()
+    pre_jti = str(pre["jti"])
     ident_2fa = f"2fa:{email}"
-    controle_brute_force.verificar_bloqueio(ip, ident_2fa)
+    slot = controle_brute_force.reservar_tentativa(ip, ident_2fa)
 
     sb = get_supabase()
-    admin_user = sb.auth.admin.get_user_by_id(user_id).user
-    app_meta = dict(getattr(admin_user, "app_metadata", None) or {})
-    em_setup = bool(pre.get("setup"))
-    segredo = app_meta.get("totp_pending_secret") if em_setup else app_meta.get("totp_secret")
+    pre_res = (
+        sb.table("seguranca_sessoes")
+        .select("jti, user_id, revogado, expira_em, totp_pending_enc, sessao_versao")
+        .eq("jti", pre_jti)
+        .eq("tipo", "pre_auth")
+        .limit(1)
+        .execute()
+    )
+    pre_sess = (pre_res.data or [None])[0]
+    if not pre_sess or pre_sess.get("revogado") or str(pre_sess.get("user_id")) != user_id:
+        controle_brute_force.confirmar_sucesso(ip, ident_2fa, slot)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token de pre-autenticacao ja utilizado ou invalido.",
+        )
 
-    if not segredo or not verificar_codigo_totp(segredo, body.codigo):
-        bloqueou, restantes = controle_brute_force.registrar_falha(ip, ident_2fa)
+    est_2fa = obter_estado_2fa_banco(sb, user_id)
+    versao_atual = int(est_2fa.get("sessao_versao") or 1)
+    em_setup = bool(pre.get("setup"))
+
+    if em_setup:
+        if est_2fa.get("totp_enabled") and est_2fa.get("totp_secret_enc"):
+            controle_brute_force.confirmar_sucesso(ip, ident_2fa, slot)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="O 2FA ja foi ativado para esta conta. Faca um novo login.",
+            )
+        segredo = decifrar_segredo(pre_sess.get("totp_pending_enc"))
+        ultimo_passo = int(est_2fa.get("ultimo_passo_totp") or 0) or None
+    else:
+        segredo = decifrar_segredo(est_2fa.get("totp_secret_enc"))
+        ultimo_passo = int(est_2fa.get("ultimo_passo_totp") or 0) or None
+
+    ok_totp, passo_usado = verificar_e_obter_passo_totp(
+        segredo or "", body.codigo, ultimo_passo=ultimo_passo
+    )
+    if not segredo or not ok_totp:
+        bloqueou, restantes = controle_brute_force.confirmar_falha(ip, ident_2fa)
         if bloqueou:
             mins = max(1, settings.login_bloqueio_segundos // 60)
             raise HTTPException(
@@ -391,16 +679,38 @@ def auth_verificar_2fa(body: Verificar2FARequest, request: Request) -> dict[str,
             )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Codigo 2FA invalido. Tentativas restantes antes do bloqueio de 5 min: {restantes}.",
+            detail=f"Codigo 2FA invalido ou ja utilizado. Tentativas restantes: {restantes}.",
         )
 
-    controle_brute_force.limpar_falhas(ip, ident_2fa)
-    if em_setup:
-        app_meta["totp_secret"] = segredo
-        app_meta["totp_enabled"] = True
-        app_meta.pop("totp_pending_secret", None)
-        app_meta["totp_configurado_em"] = datetime.now(timezone.utc).isoformat()
-        sb.auth.admin.update_user_by_id(user_id, {"app_metadata": app_meta})
+    # Consumo atomico de uso unico do pre_auth_token (M5)
+    consumo = (
+        sb.table("seguranca_sessoes")
+        .update({"revogado": True, "totp_pending_enc": None})
+        .eq("jti", pre_jti)
+        .eq("revogado", False)
+        .execute()
+    )
+    if not consumo.data:
+        controle_brute_force.confirmar_sucesso(ip, ident_2fa, slot)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token de pre-autenticacao ja utilizado.",
+        )
+
+    controle_brute_force.confirmar_sucesso(ip, ident_2fa, slot)
+    registro_revogacao.revogar_token(pre_jti, int(pre.get("exp") or 0))
+
+    sb.table("seguranca_2fa").upsert(
+        {
+            "user_id": user_id,
+            "totp_secret_enc": cifrar_segredo(segredo),
+            "totp_enabled": True,
+            "ultimo_passo_totp": passo_usado,
+            "sessao_versao": versao_atual,
+            "atualizado_em": datetime.now(timezone.utc).isoformat(),
+        },
+        on_conflict="user_id",
+    ).execute()
 
     access_token = gerar_token_assinado(
         {
@@ -408,9 +718,20 @@ def auth_verificar_2fa(body: Verificar2FARequest, request: Request) -> dict[str,
             "sub": user_id,
             "email": email,
             "mfa": True,
+            "ver": versao_atual,
         },
         ttl_segundos=settings.sessao_ttl_segundos,
     )
+    sess_payload = validar_token_assinado(access_token, tipo_esperado="session")
+    registrar_sessao_banco(
+        sb,
+        jti=str(sess_payload["jti"]),
+        user_id=user_id,
+        tipo="session",
+        ttl_segundos=settings.sessao_ttl_segundos,
+        sessao_versao=versao_atual,
+    )
+
     return {
         "access_token": access_token,
         "token_type": "bearer",
@@ -419,15 +740,19 @@ def auth_verificar_2fa(body: Verificar2FARequest, request: Request) -> dict[str,
     }
 
 
-@app.post("/api/auth/logout")
+@router.post("/api/auth/logout")
 def auth_logout(
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
-    registro_revogacao.revogar_token(usuario.get("jti", ""), int(usuario.get("exp") or 0))
+    sb = get_supabase()
+    jti = usuario.get("jti", "")
+    if jti:
+        sb.table("seguranca_sessoes").update({"revogado": True}).eq("jti", jti).execute()
+    registro_revogacao.revogar_token(jti, int(usuario.get("exp") or 0))
     return {"ok": True}
 
 
-@app.get("/api/me")
+@router.get("/api/me")
 def me(usuario: dict[str, Any] = Depends(exigir_usuario_autenticado)) -> dict[str, Any]:
     sb = get_supabase()
     super_admin = _eh_super_admin(usuario)
@@ -456,14 +781,14 @@ def me(usuario: dict[str, Any] = Depends(exigir_usuario_autenticado)) -> dict[st
                 organizacoes.append({**org, "papel": item.get("papel")})
 
     return {
-        "usuario": usuario,
+        "usuario": {"id": usuario["id"], "email": usuario["email"], "mfa": True},
         "super_admin": super_admin,
         "papel_global": "gerente" if super_admin else "usuario",
         "organizacoes": organizacoes,
     }
 
 
-@app.post("/api/organizacoes/inicial", status_code=status.HTTP_201_CREATED)
+@router.post("/api/organizacoes/inicial", status_code=status.HTTP_201_CREATED)
 def criar_organizacao_inicial(
     body: CriarOrgRequest,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
@@ -502,7 +827,7 @@ def criar_organizacao_inicial(
     return {"organizacao": {**org, "papel": "dono"}}
 
 
-@app.get("/api/admin/organizacoes")
+@router.get("/api/admin/organizacoes")
 def admin_listar_organizacoes(
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
@@ -517,13 +842,15 @@ def admin_listar_organizacoes(
     return {"organizacoes": orgs.data or []}
 
 
-@app.patch("/api/admin/organizacoes/{org_id}")
+@router.patch("/api/admin/organizacoes/{org_id}")
 def admin_atualizar_organizacao(
     org_id: str,
     body: AdminAtualizarOrgRequest,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     _exigir_super_admin(usuario)
+    if not eh_uuid_valido(org_id):
+        raise HTTPException(status_code=400, detail="org_id invalido.")
     sb = get_supabase()
     patch: dict[str, Any] = {}
     if body.ativo is not None:
@@ -540,13 +867,19 @@ def admin_atualizar_organizacao(
     return {"organizacao": (res.data or [{}])[0]}
 
 
-@app.post("/api/admin/usuarios", status_code=status.HTTP_201_CREATED)
+@router.post("/api/admin/usuarios", status_code=status.HTTP_201_CREATED)
 def admin_criar_usuario(
     body: AdminCriarUsuarioRequest,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     _exigir_super_admin(usuario)
+    if not eh_uuid_valido(body.org_id):
+        raise HTTPException(status_code=400, detail="Organizacao invalida.")
     sb = get_supabase()
+    org_chk = sb.table("organizacoes").select("id").eq("id", body.org_id).limit(1).execute()
+    if not org_chk.data:
+        raise HTTPException(status_code=404, detail="Organizacao nao encontrada.")
+
     email = body.email.strip().lower()
     try:
         criado = sb.auth.admin.create_user(
@@ -563,28 +896,54 @@ def admin_criar_usuario(
             detail=f"Nao foi possivel criar usuario: {exc}",
         ) from exc
 
-    sb.table("membros_organizacao").upsert(
-        {"org_id": body.org_id, "user_id": novo_id, "papel": body.papel},
-        on_conflict="org_id,user_id",
-    ).execute()
+    try:
+        sb.table("membros_organizacao").upsert(
+            {"org_id": body.org_id, "user_id": novo_id, "papel": body.papel},
+            on_conflict="org_id,user_id",
+        ).execute()
+    except Exception as exc:
+        try:
+            sb.auth.admin.delete_user(novo_id)
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Falha ao vincular usuario a organizacao.",
+        ) from exc
+
     return {"usuario_id": novo_id, "email": email, "org_id": body.org_id, "papel": body.papel}
 
 
-@app.get("/api/admin/usuarios")
+@router.get("/api/admin/usuarios")
 def admin_listar_usuarios(
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     _exigir_super_admin(usuario)
     sb = get_supabase()
-    users = sb.auth.admin.list_users()
+    estados_res = sb.table("seguranca_2fa").select("user_id, totp_enabled").execute()
+    mapa_2fa = {
+        str(r["user_id"]): bool(r.get("totp_enabled"))
+        for r in (estados_res.data or [])
+    }
+
+    usuarios_acumulados = []
+    pagina = 1
+    while True:
+        lote = sb.auth.admin.list_users(page=pagina, per_page=200)
+        if not lote:
+            break
+        usuarios_acumulados.extend(lote)
+        if len(lote) < 200:
+            break
+        pagina += 1
+
     lista = []
-    for u in users or []:
-        meta = getattr(u, "app_metadata", None) or {}
+    for u in usuarios_acumulados:
         lista.append(
             {
                 "id": u.id,
                 "email": u.email,
-                "totp_enabled": bool(meta.get("totp_enabled") and meta.get("totp_secret")),
+                "totp_enabled": mapa_2fa.get(str(u.id), False),
                 "criado_em": str(getattr(u, "created_at", "") or ""),
             }
         )
@@ -592,40 +951,79 @@ def admin_listar_usuarios(
     return {"usuarios": lista}
 
 
-@app.post("/api/admin/usuarios/{user_id}/resetar-2fa")
+@router.post("/api/admin/usuarios/{user_id}/resetar-2fa")
 def admin_resetar_2fa_usuario(
     user_id: str,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     _exigir_super_admin(usuario)
+    if not eh_uuid_valido(user_id):
+        raise HTTPException(status_code=400, detail="user_id invalido.")
     sb = get_supabase()
-    admin_user = sb.auth.admin.get_user_by_id(user_id).user
-    meta = dict(getattr(admin_user, "app_metadata", None) or {})
-    meta["totp_enabled"] = False
-    meta.pop("totp_secret", None)
-    meta.pop("totp_pending_secret", None)
-    sb.auth.admin.update_user_by_id(user_id, {"app_metadata": meta})
-    registro_revogacao.revogar_usuario(user_id)
-    return {"ok": True, "user_id": user_id}
+
+    est = obter_estado_2fa_banco(sb, user_id)
+    nova_versao = int(est.get("sessao_versao") or 1) + 1
+    sb.table("seguranca_2fa").upsert(
+        {
+            "user_id": user_id,
+            "totp_secret_enc": None,
+            "totp_enabled": False,
+            "sessao_versao": nova_versao,
+            "atualizado_em": datetime.now(timezone.utc).isoformat(),
+        },
+        on_conflict="user_id",
+    ).execute()
+
+    sb.table("seguranca_sessoes").update(
+        {"revogado": True, "totp_pending_enc": None}
+    ).eq("user_id", user_id).execute()
+    limpar_totp_legado_app_metadata(sb, user_id)
+    registro_revogacao.revogar_usuario(user_id, versao_minima=nova_versao)
+    return {"ok": True, "user_id": user_id, "sessao_versao": nova_versao}
 
 
-@app.post("/api/tarefas", status_code=status.HTTP_201_CREATED)
+@router.post("/api/tarefas", status_code=status.HTTP_201_CREATED)
 def criar_tarefa(
     body: CriarTarefaRequest,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    if body.org_id == "todas":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Selecione uma agencia especifica no menu para disparar uma tarefa.",
-        )
-    membro = _garantir_membro(sb, body.org_id, usuario)
+    membro = _garantir_membro(
+        sb,
+        body.org_id,
+        usuario,
+        modulo_exigido=body.modulo,
+        escrita=True,
+    )
+    if body.tipo_tarefa in TAREFAS_EXIGEM_ADMIN:
+        _exigir_papel(membro, {"dono", "admin"})
+
     org = membro.get("organizacoes") or {}
-    if not org.get("ativo") or body.modulo not in (org.get("modulos_ativos") or []):
+    limite_dia = int(org.get("limite_buscas_dia") or 50)
+
+    ativas = (
+        sb.table("fila_tarefas")
+        .select("id, status, criado_em")
+        .eq("org_id", body.org_id)
+        .execute()
+        .data
+        or []
+    )
+    pendentes = [t for t in ativas if t.get("status") in ("pendente", "em_execucao")]
+    if len(pendentes) >= MAX_FILA_PENDENTE_POR_ORG:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Modulo '{body.modulo}' nao esta ativo no plano desta organizacao.",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Fila cheia: aguarde concluir as {len(pendentes)} tarefas em andamento.",
+        )
+
+    hoje_prefixo = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    criadas_hoje = [
+        t for t in ativas if str(t.get("criado_em") or "").startswith(hoje_prefixo)
+    ]
+    if len(criadas_hoje) >= limite_dia:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Limite diario de {limite_dia} tarefas atingido para esta agencia.",
         )
 
     inserido = (
@@ -645,7 +1043,7 @@ def criar_tarefa(
     return {"tarefa": (inserido.data or [{}])[0]}
 
 
-@app.get("/api/tarefas/{org_id}")
+@router.get("/api/tarefas/{org_id}")
 def listar_tarefas(
     org_id: str,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
@@ -657,45 +1055,63 @@ def listar_tarefas(
     if org_id != "todas":
         q_tarefas = q_tarefas.eq("org_id", org_id)
     tarefas = q_tarefas.order("criado_em", desc=True).limit(50).execute()
-    workers = (
-        sb.table("workers_status")
-        .select("*")
-        .not_.like("worker_id", "config-convite-%")
+
+    q_workers = sb.table("workers_status").select(
+        "worker_id, org_id, nome_maquina, status, ultimo_ping"
+    )
+    if org_id != "todas":
+        q_workers = q_workers.eq("org_id", org_id)
+    workers_raw = (
+        q_workers.not_.like("worker_id", "config-%")
         .order("ultimo_ping", desc=True)
         .limit(10)
         .execute()
     )
-    return {"tarefas": tarefas.data or [], "workers": workers.data or []}
+    workers = [
+        {
+            "worker_id": w.get("worker_id"),
+            "org_id": w.get("org_id"),
+            "nome_maquina": w.get("nome_maquina"),
+            "status": w.get("status"),
+            "ultimo_ping": w.get("ultimo_ping"),
+        }
+        for w in (workers_raw.data or [])
+    ]
+    return {"tarefas": tarefas.data or [], "workers": workers}
 
 
-@app.post("/api/tarefas/{org_id}/{tarefa_id}/cancelar")
+@router.post("/api/tarefas/{org_id}/{tarefa_id}/cancelar")
 def cancelar_tarefa(
     org_id: str,
     tarefa_id: int,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario)
-    q = sb.table("fila_tarefas").update(
-        {
-            "status": "cancelada",
-            "log_resumo": "Cancelada pelo usuario.",
-            "finalizado_em": datetime.now(timezone.utc).isoformat(),
-        }
-    ).eq("id", tarefa_id).in_("status", ["pendente", "em_execucao"])
-    if org_id != "todas":
-        q = q.eq("org_id", org_id)
-    res = q.execute()
+    _garantir_membro(sb, org_id, usuario, escrita=True)
+    res = (
+        sb.table("fila_tarefas")
+        .update(
+            {
+                "status": "cancelada",
+                "log_resumo": "Cancelada pelo usuario.",
+                "finalizado_em": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        .eq("id", tarefa_id)
+        .eq("org_id", org_id)
+        .in_("status", ["pendente", "em_execucao"])
+        .execute()
+    )
     return {"tarefa": (res.data or [{}])[0]}
 
 
-@app.get("/api/perfis/{org_id}")
+@router.get("/api/perfis/{org_id}")
 def listar_perfis(
     org_id: str,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario)
+    _garantir_membro(sb, org_id, usuario, modulo_exigido="rastreador")
     q = sb.table("perfis_monitorados").select("*")
     if org_id != "todas":
         q = q.eq("org_id", org_id)
@@ -703,7 +1119,7 @@ def listar_perfis(
     return {"perfis": res.data or []}
 
 
-@app.patch("/api/perfis/{org_id}/{perfil_id}")
+@router.patch("/api/perfis/{org_id}/{perfil_id}")
 def atualizar_perfil(
     org_id: str,
     perfil_id: int,
@@ -711,7 +1127,7 @@ def atualizar_perfil(
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario)
+    _garantir_membro(sb, org_id, usuario, modulo_exigido="rastreador", escrita=True)
     patch: dict[str, Any] = {}
     if body.monitorar is not None:
         patch["monitorar"] = body.monitorar
@@ -723,41 +1139,50 @@ def atualizar_perfil(
         patch["tipo"] = body.tipo
     if not patch:
         return {"perfil": {}}
-    q = sb.table("perfis_monitorados").update(patch).eq("id", perfil_id)
-    if org_id != "todas":
-        q = q.eq("org_id", org_id)
-    res = q.execute()
+    res = (
+        sb.table("perfis_monitorados")
+        .update(patch)
+        .eq("id", perfil_id)
+        .eq("org_id", org_id)
+        .execute()
+    )
     return {"perfil": (res.data or [{}])[0]}
 
 
-@app.delete("/api/perfis/{org_id}/{perfil_id}")
+@router.delete("/api/perfis/{org_id}/{perfil_id}")
 def remover_perfil(
     org_id: str,
     perfil_id: int,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario)
-    q = sb.table("perfis_monitorados").delete().eq("id", perfil_id)
-    if org_id != "todas":
-        q = q.eq("org_id", org_id)
-    q.execute()
+    membro = _garantir_membro(
+        sb, org_id, usuario, modulo_exigido="rastreador", escrita=True
+    )
+    _exigir_papel(membro, {"dono", "admin"})
+    sb.table("perfis_monitorados").delete().eq("id", perfil_id).eq("org_id", org_id).execute()
     return {"ok": True, "id": perfil_id}
 
 
-@app.post("/api/perfis/{org_id}", status_code=status.HTTP_201_CREATED)
+@router.post("/api/perfis/{org_id}", status_code=status.HTTP_201_CREATED)
 def adicionar_perfil(
     org_id: str,
     body: CriarPerfilRequest,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    if org_id == "todas":
+    membro = _garantir_membro(
+        sb, org_id, usuario, modulo_exigido="rastreador", escrita=True
+    )
+    org = membro.get("organizacoes") or {}
+    limite_perfis = int(org.get("limite_perfis") or 300)
+    atuais = sb.table("perfis_monitorados").select("id").eq("org_id", org_id).execute().data or []
+    if len(atuais) >= limite_perfis:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Selecione uma agencia especifica no menu para adicionar perfil.",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Limite de {limite_perfis} perfis monitorados atingido.",
         )
-    _garantir_membro(sb, org_id, usuario)
+
     username = sanitizar_username_ig(body.username)
     res = (
         sb.table("perfis_monitorados")
@@ -776,13 +1201,13 @@ def adicionar_perfil(
     return {"perfil": (res.data or [{}])[0]}
 
 
-@app.get("/api/influenciadoras/{org_id}")
+@router.get("/api/influenciadoras/{org_id}")
 def listar_influenciadoras(
     org_id: str,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario)
+    _garantir_membro(sb, org_id, usuario, modulo_exigido="influenciadoras")
     q = sb.table("influenciadoras").select("*")
     if org_id != "todas":
         q = q.eq("org_id", org_id)
@@ -799,60 +1224,94 @@ _MAPA_STATUS_SHEET = {
 }
 
 
-def _sincronizar_linha_google_sheet(item: dict[str, Any]) -> bool:
-    if not settings.gsheet_webapp_url or not item.get("username"):
+def _obter_destino_planilha_org(org: dict[str, Any]) -> tuple[str, str]:
+    """
+    Isola a Planilha Google por agencia (A6):
+    1) Se a propria organizacao tem gsheet_webapp_url configurada, usa ela.
+    2) Caso contrario, o fallback de ambiente so vale para a agencia dona dele
+       (GSHEET_ORG_ID explicito ou plano 'interno' da agencia-interna).
+    """
+    url_org = (org.get("gsheet_webapp_url") or "").strip()
+    key_org = decifrar_segredo(org.get("gsheet_webapp_key_enc")) or ""
+    if url_org and key_org:
+        return url_org, key_org
+
+    if not settings.gsheet_webapp_url or not settings.gsheet_webapp_key:
+        return "", ""
+
+    org_id = str(org.get("id") or "")
+    if settings.gsheet_org_id:
+        if org_id == settings.gsheet_org_id:
+            return settings.gsheet_webapp_url, settings.gsheet_webapp_key
+        return "", ""
+
+    if org.get("plano") == "interno":
+        return settings.gsheet_webapp_url, settings.gsheet_webapp_key
+
+    return "", ""
+
+
+def _sincronizar_linha_google_sheet(org: dict[str, Any], item: dict[str, Any]) -> bool:
+    gs_url, gs_key = _obter_destino_planilha_org(org)
+    if not gs_url or not gs_key or not item.get("username"):
         return False
+
+    user_safe = sanitizar_username_ig(item["username"])
     status_sheet = _MAPA_STATUS_SHEET.get(item.get("status") or "", "Avaliar")
     hoje_br = datetime.now(timezone.utc).strftime("%d/%m/%Y")
     payload_item = {
         "Status": status_sheet,
-        "Motivo do descarte": item.get("motivo_descarte") or "",
-        "Perfil": f"@{item['username']}",
-        "Nome": item.get("nome") or "",
-        "Link": f"https://instagram.com/{item['username']}",
+        "Motivo do descarte": neutralizar_formula_planilha(item.get("motivo_descarte") or ""),
+        "Perfil": f"@{user_safe}",
+        "Nome": neutralizar_formula_planilha(item.get("nome") or ""),
+        "Link": f"https://instagram.com/{user_safe}",
         "Seguidores": item.get("seguidores") or "",
         "Views medianas dos Reels": item.get("mediana_views") or "",
         "Nota (0 a 100)": item.get("nota_ia") if item.get("nota_ia") is not None else "",
-        "Por que escolhi": item.get("justificativa_ia") or "",
-        "Convite pronto": item.get("convite_sugerido") or "",
+        "Por que escolhi": neutralizar_formula_planilha(item.get("justificativa_ia") or ""),
+        "Convite pronto": neutralizar_formula_planilha(item.get("convite_sugerido") or ""),
         "Data do convite": hoje_br if item.get("status") == "convidada" else "",
     }
     try:
         resp = httpx.post(
-            settings.gsheet_webapp_url,
+            gs_url,
             json={
-                "key": settings.gsheet_webapp_key,
+                "key": gs_key,
                 "atualizar_existente": True,
                 "itens": [payload_item],
             },
             timeout=25.0,
             follow_redirects=True,
         )
-        return resp.status_code == 200
+        if resp.status_code != 200:
+            return False
+        corpo = resp.json()
+        return bool(isinstance(corpo, dict) and corpo.get("ok") is True)
     except Exception:
         return False
 
 
-@app.get("/api/config/convite/{org_id}")
+@router.get("/api/config/convite/{org_id}")
 def obter_config_convite(
     org_id: str,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario)
+    _garantir_membro(sb, org_id, usuario, modulo_exigido="influenciadoras")
     return {"config": _ler_config_convite(sb, org_id)}
 
 
-@app.put("/api/config/convite/{org_id}")
+@router.put("/api/config/convite/{org_id}")
 def salvar_config_convite(
     org_id: str,
     body: ConfigConviteRequest,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario)
-    alvo = _resolver_org_real(sb, org_id)
-    chave = f"config-convite-{alvo}"
+    membro = _garantir_membro(
+        sb, org_id, usuario, modulo_exigido="influenciadoras", escrita=True
+    )
+    _exigir_papel(membro, {"dono", "admin"})
     detalhes = {
         "mensagem_oficial": body.mensagem_oficial.strip(),
         "marca": body.marca.strip(),
@@ -860,30 +1319,19 @@ def salvar_config_convite(
         "voucher": body.voucher.strip(),
         "whatsapp": body.whatsapp.strip(),
     }
-    sb.table("workers_status").upsert(
-        {
-            "worker_id": chave,
-            "org_id": alvo if alvo != "global" else None,
-            "nome_maquina": "config-nuvem",
-            "sistema_operacional": "cloud",
-            "status": "pausado",
-            "ultimo_ping": datetime.now(timezone.utc).isoformat(),
-            "detalhes": detalhes,
-        },
-        on_conflict="worker_id",
-    ).execute()
+    sb.table("organizacoes").update({"config_convite": detalhes}).eq("id", org_id).execute()
     return {"ok": True, "config": detalhes}
 
 
-@app.get("/api/influenciadoras/{org_id}/por-username/{username}")
+@router.get("/api/influenciadoras/{org_id}/por-username/{username}")
 def obter_influenciadora_por_username(
     org_id: str,
     username: str,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario)
-    user = username.strip().lstrip("@").lower()
+    _garantir_membro(sb, org_id, usuario, modulo_exigido="influenciadoras")
+    user = sanitizar_username_ig(username)
     q = sb.table("influenciadoras").select("*").eq("username", user)
     if org_id != "todas":
         q = q.eq("org_id", org_id)
@@ -910,28 +1358,24 @@ def obter_influenciadora_por_username(
     }
 
 
-@app.post("/api/influenciadoras/{org_id}/decidir-por-username")
+@router.post("/api/influenciadoras/{org_id}/decidir-por-username")
 def decidir_influenciadora_por_username(
     org_id: str,
     body: DecidirUsernameRequest,
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario)
+    membro = _garantir_membro(
+        sb, org_id, usuario, modulo_exigido="influenciadoras", escrita=True
+    )
+    org = membro.get("organizacoes") or {}
     user = sanitizar_username_ig(body.username)
-
-    target_org = org_id
-    if target_org == "todas":
-        orgs = sb.table("organizacoes").select("id").eq("ativo", True).order("criado_em").limit(1).execute().data
-        if not orgs:
-            raise HTTPException(status_code=400, detail="Nenhuma organizacao ativa encontrada.")
-        target_org = orgs[0]["id"]
 
     res = (
         sb.table("influenciadoras")
         .upsert(
             {
-                "org_id": target_org,
+                "org_id": org_id,
                 "username": user,
                 "status": body.status,
                 "motivo_descarte": body.motivo_descarte,
@@ -943,11 +1387,11 @@ def decidir_influenciadora_por_username(
         .execute()
     )
     atualizado = (res.data or [{}])[0]
-    sincronizado_sheet = _sincronizar_linha_google_sheet(atualizado) if atualizado else False
+    sincronizado_sheet = _sincronizar_linha_google_sheet(org, atualizado) if atualizado else False
     return {"influenciadora": atualizado, "google_sheets_atualizado": sincronizado_sheet}
 
 
-@app.patch("/api/influenciadoras/{org_id}/{item_id}")
+@router.patch("/api/influenciadoras/{org_id}/{item_id}")
 def atualizar_influenciadora(
     org_id: str,
     item_id: int,
@@ -955,19 +1399,25 @@ def atualizar_influenciadora(
     usuario: dict[str, Any] = Depends(exigir_usuario_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    _garantir_membro(sb, org_id, usuario)
-    q = sb.table("influenciadoras").update(
-        {
-            "status": body.status,
-            "motivo_descarte": body.motivo_descarte,
-            "atualizado_em": datetime.now(timezone.utc).isoformat(),
-        }
-    ).eq("id", item_id)
-    if org_id != "todas":
-        q = q.eq("org_id", org_id)
-    res = q.execute()
+    membro = _garantir_membro(
+        sb, org_id, usuario, modulo_exigido="influenciadoras", escrita=True
+    )
+    org = membro.get("organizacoes") or {}
+    res = (
+        sb.table("influenciadoras")
+        .update(
+            {
+                "status": body.status,
+                "motivo_descarte": body.motivo_descarte,
+                "atualizado_em": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        .eq("id", item_id)
+        .eq("org_id", org_id)
+        .execute()
+    )
     atualizado = (res.data or [{}])[0]
-    sincronizado_sheet = _sincronizar_linha_google_sheet(atualizado) if atualizado else False
+    sincronizado_sheet = _sincronizar_linha_google_sheet(org, atualizado) if atualizado else False
     return {"influenciadora": atualizado, "google_sheets_atualizado": sincronizado_sheet}
 
 
@@ -976,11 +1426,13 @@ def atualizar_influenciadora(
 # =============================================================================
 
 
-@app.post("/api/worker/heartbeat")
+@router.post("/api/worker/heartbeat")
 def worker_heartbeat(
     body: WorkerHeartbeatRequest,
     _: None = Depends(exigir_worker_autenticado),
 ) -> dict[str, Any]:
+    if body.org_id is not None and not eh_uuid_valido(body.org_id):
+        raise HTTPException(status_code=400, detail="org_id do worker invalido.")
     sb = get_supabase()
     payload = {
         "worker_id": body.worker_id,
@@ -995,16 +1447,23 @@ def worker_heartbeat(
     return {"ok": True}
 
 
-@app.post("/api/worker/proxima-tarefa")
+@router.post("/api/worker/proxima-tarefa")
 def worker_proxima_tarefa(
     worker_id: str,
+    org_id: str | None = None,
     _: None = Depends(exigir_worker_autenticado),
 ) -> dict[str, Any]:
+    if not org_id or not eh_uuid_valido(org_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="SONAR_ORG_ID obrigatorio e deve ser um UUID valido para puxar tarefas.",
+        )
     sb = get_supabase()
     pendentes = (
         sb.table("fila_tarefas")
         .select("*")
         .eq("status", "pendente")
+        .eq("org_id", org_id)
         .order("criado_em", desc=False)
         .limit(1)
         .execute()
@@ -1024,6 +1483,7 @@ def worker_proxima_tarefa(
             }
         )
         .eq("id", tarefa["id"])
+        .eq("org_id", org_id)
         .eq("status", "pendente")
         .execute()
     )
@@ -1032,7 +1492,7 @@ def worker_proxima_tarefa(
     return {"tarefa": atualizada.data[0]}
 
 
-@app.post("/api/worker/tarefas/{tarefa_id}/progresso")
+@router.post("/api/worker/tarefas/{tarefa_id}/progresso")
 def worker_progresso_tarefa(
     tarefa_id: int,
     body: WorkerProgressoRequest,
@@ -1059,14 +1519,14 @@ def worker_progresso_tarefa(
     return {"ok": True, "cancelar": False}
 
 
-@app.post("/api/worker/tarefas/{tarefa_id}/concluir")
+@router.post("/api/worker/tarefas/{tarefa_id}/concluir")
 def worker_concluir_tarefa(
     tarefa_id: int,
     body: WorkerConcluirRequest,
     _: None = Depends(exigir_worker_autenticado),
 ) -> dict[str, Any]:
     sb = get_supabase()
-    atualizada = (
+    q = (
         sb.table("fila_tarefas")
         .update(
             {
@@ -1078,45 +1538,71 @@ def worker_concluir_tarefa(
             }
         )
         .eq("id", tarefa_id)
-        .execute()
+        .eq("status", "em_execucao")
     )
-    return {"tarefa": (atualizada.data or [{}])[0]}
+    if body.worker_id:
+        q = q.eq("worker_id", body.worker_id)
+    atualizada = q.execute()
+    if atualizada.data:
+        return {"tarefa": atualizada.data[0]}
+    atual = sb.table("fila_tarefas").select("*").eq("id", tarefa_id).limit(1).execute()
+    return {"tarefa": (atual.data or [{}])[0]}
 
 
-@app.get("/api/worker/influenciadoras-estado")
+@router.get("/api/worker/influenciadoras-estado")
 def worker_obter_estado_influenciadoras(
-    org_id: str | None = None,
+    org_id: str,
     _: None = Depends(exigir_worker_autenticado),
 ) -> dict[str, Any]:
+    if not eh_uuid_valido(org_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="org_id obrigatorio (UUID) na sincronizacao do worker.",
+        )
     sb = get_supabase()
-    alvo = _resolver_org_real(sb, org_id or "todas")
-    q = sb.table("influenciadoras").select(
-        "id,org_id,username,nome,seguidores,mediana_views,nota_ia,justificativa_ia,convite_sugerido,status,motivo_descarte,origem,atualizado_em"
+    leitura_em = datetime.now(timezone.utc).isoformat()
+    res = (
+        sb.table("influenciadoras")
+        .select(
+            "id,org_id,username,nome,seguidores,mediana_views,nota_ia,justificativa_ia,convite_sugerido,status,motivo_descarte,origem,atualizado_em"
+        )
+        .eq("org_id", org_id)
+        .order("atualizado_em", desc=True)
+        .limit(2000)
+        .execute()
     )
-    if alvo and alvo != "global":
-        q = q.eq("org_id", alvo)
-    res = q.order("atualizado_em", desc=True).limit(2000).execute()
-    return {"org_id": alvo, "itens": res.data or []}
+    return {"org_id": org_id, "lido_em": leitura_em, "itens": res.data or []}
 
 
-@app.post("/api/worker/resultados/influenciadoras")
+@router.post("/api/worker/resultados/influenciadoras")
 def worker_enviar_influenciadoras(
     body: WorkerLoteInfluenciadorasRequest,
     _: None = Depends(exigir_worker_autenticado),
 ) -> dict[str, Any]:
+    if not eh_uuid_valido(body.org_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="org_id invalido para gravacao de resultados.",
+        )
     sb = get_supabase()
     if not body.itens:
         return {"salvos": 0}
-    alvo_org = _resolver_org_real(sb, body.org_id)
+    alvo_org = body.org_id
 
-    # Busca status atuais para nunca rebaixar decisao humana (aprovada/convidada/descartada/visitou) para sugerida
-    users = [item.username.strip().lstrip("@").lower() for item in body.itens if item.username]
-    existentes_map: dict[str, str] = {}
+    lido_dt: datetime | None = None
+    if body.lido_em:
+        try:
+            lido_dt = datetime.fromisoformat(body.lido_em.replace("Z", "+00:00"))
+        except ValueError:
+            lido_dt = None
+
+    users = [item.username for item in body.itens if item.username]
+    existentes_map: dict[str, dict[str, Any]] = {}
     for i in range(0, len(users), 100):
         bloco = users[i : i + 100]
         ex = (
             sb.table("influenciadoras")
-            .select("username,status")
+            .select("username,status,motivo_descarte,atualizado_em")
             .eq("org_id", alvo_org)
             .in_("username", bloco)
             .execute()
@@ -1124,29 +1610,45 @@ def worker_enviar_influenciadoras(
             or []
         )
         for row in ex:
-            existentes_map[row["username"]] = row["status"]
+            existentes_map[row["username"]] = row
 
     registros = []
     agora = datetime.now(timezone.utc).isoformat()
     for item in body.itens:
-        u = item.username.strip().lstrip("@").lower()
-        if not u:
-            continue
-        status_atual = existentes_map.get(u)
+        u = item.username
+        atual_row = existentes_map.get(u) or {}
+        status_atual = atual_row.get("status")
+        motivo_atual = atual_row.get("motivo_descarte")
+        atualizado_banco_str = str(atual_row.get("atualizado_em") or "")
+
+        mudou_no_site_durante_ciclo = False
+        if lido_dt and atualizado_banco_str:
+            try:
+                banco_dt = datetime.fromisoformat(atualizado_banco_str.replace("Z", "+00:00"))
+                if banco_dt > lido_dt:
+                    mudou_no_site_durante_ciclo = True
+            except ValueError:
+                pass
+
         status_novo = item.status
-        if status_atual in ("aprovada", "convidada", "descartada", "visitou") and (
+        if mudou_no_site_durante_ciclo and status_atual:
+            status_final = status_atual
+            motivo_final = motivo_atual
+        elif status_atual in ("aprovada", "convidada", "descartada", "visitou") and (
             not status_novo or status_novo == "sugerida"
         ):
             status_final = status_atual
+            motivo_final = motivo_atual
         else:
             status_final = status_novo or status_atual or "sugerida"
+            motivo_final = item.motivo_descarte if item.motivo_descarte is not None else motivo_atual
 
         reg: dict[str, Any] = {
             "org_id": alvo_org,
             "username": u,
             "status": status_final,
             "origem": item.origem,
-            "atualizado_em": agora,
+            "atualizado_em": atual_row["atualizado_em"] if mudou_no_site_durante_ciclo else agora,
         }
         if item.nome is not None:
             reg["nome"] = item.nome
@@ -1160,8 +1662,8 @@ def worker_enviar_influenciadoras(
             reg["justificativa_ia"] = item.justificativa_ia
         if item.convite_sugerido is not None:
             reg["convite_sugerido"] = item.convite_sugerido
-        if item.motivo_descarte is not None:
-            reg["motivo_descarte"] = item.motivo_descarte
+        if motivo_final is not None:
+            reg["motivo_descarte"] = motivo_final
         registros.append(reg)
 
     for i in range(0, len(registros), 100):
@@ -1169,3 +1671,6 @@ def worker_enviar_influenciadoras(
             registros[i : i + 100], on_conflict="org_id,username"
         ).execute()
     return {"salvos": len(registros)}
+
+
+app = criar_app(settings)

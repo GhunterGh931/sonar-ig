@@ -1,28 +1,3 @@
-const API_URL = "https://sonar-ig-backend.onrender.com";
-
-if (window.location.hostname === "sonar-ig.vercel.app") {
-  document.documentElement.dataset.sonarExtensao = "1.0.2";
-  const _lerBridge = () => {
-    try {
-      const raw = localStorage.getItem("sonar_ext_bridge");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.access_token) {
-          chrome.storage.local.set({ sonar_sessao: parsed });
-        }
-      }
-    } catch {}
-  };
-  _lerBridge();
-  setInterval(_lerBridge, 2000);
-  window.addEventListener("message", (event) => {
-    if (event.origin !== "https://sonar-ig.vercel.app") return;
-    if (event.data && event.data.tipo === "SONAR_IG_SYNC_SESSAO" && event.data.sessao) {
-      chrome.storage.local.set({ sonar_sessao: event.data.sessao });
-    }
-  });
-}
-
 const ROTAS_IGNORADAS = new Set([
   "", "explore", "reels", "direct", "accounts", "stories", "p", "reel", "tv", "emails", "legal",
 ]);
@@ -31,6 +6,15 @@ let ultimoUserLido = "";
 let dadoAtual = null;
 let proximaSugerida = null;
 let mensagemOficialNuvem = "";
+
+function chamarApiExtensao(caminho, metodo = "GET", corpo = null) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(
+      { tipo: "SONAR_API_CALL", caminho, metodo, corpo },
+      (resposta) => resolve(resposta || { ok: false, error: "Sem resposta do service worker." })
+    );
+  });
+}
 
 function formatarParagrafosConvite(texto) {
   let s = String(texto || "").replace(/\r\n/g, "\n").trim();
@@ -97,7 +81,6 @@ function garantirBarra() {
     `;
     document.body.appendChild(barra);
 
-    // Restaura posicao e estado minimizado salvos
     try {
       const pos = JSON.parse(localStorage.getItem("sonar_ig_barra_pos") || "null");
       if (pos && typeof pos.left === "number" && typeof pos.top === "number") {
@@ -112,7 +95,6 @@ function garantirBarra() {
       }
     } catch {}
 
-    // Botao minimizar / expandir
     document.getElementById("sonar-btn-min").onclick = (e) => {
       e.stopPropagation();
       const min = barra.classList.toggle("minimizada");
@@ -122,7 +104,6 @@ function garantirBarra() {
       } catch {}
     };
 
-    // Arrastar e mover a barra para qualquer canto da tela
     const handle = document.getElementById("sonar-drag-handle");
     let arrastando = false;
     let offX = 0;
@@ -172,17 +153,16 @@ function garantirBarra() {
         "Se tiver interesse, entre em contato com a gente pelo WhatsApp: (35) 99885-5589.",
       ].join("\n\n");
       const bruto = mensagemOficialNuvem || textoPadrao;
-      // Usa caractere invisivel na linha em branco para o chat do Instagram Web nao juntar os paragrafos
       const convite = formatarParagrafosConvite(bruto).replace(/\n\n/g, "\n\u200B\n");
       try {
         await navigator.clipboard.writeText(convite);
       } catch {}
       const alvoDm = ultimoUserLido;
-      window.open(`https://ig.me/m/${alvoDm}`, "_blank", "noopener");
+      window.open(`https://ig.me/m/${encodeURIComponent(alvoDm)}`, "_blank", "noopener");
       await enviarDecisao("convidada");
     };
     document.getElementById("sonar-btn-proxima").onclick = () => {
-      if (proximaSugerida && proximaSugerida.username) {
+      if (proximaSugerida && proximaSugerida.username && /^[a-z0-9._]{2,60}$/.test(proximaSugerida.username)) {
         window.location.href = `https://www.instagram.com/${proximaSugerida.username}/`;
       } else {
         document.getElementById("sonar-meta").textContent = "Nenhuma proxima sugerida na fila agora.";
@@ -213,90 +193,89 @@ async function carregarPerfilAtual() {
   if (user === ultimoUserLido) return;
   ultimoUserLido = user;
 
-  document.getElementById("sonar-user").textContent = `@${user} · v1.3`;
+  document.getElementById("sonar-user").textContent = `@${user} · v1.4`;
   document.getElementById("sonar-status").textContent = "Carregando...";
   document.getElementById("sonar-meta").textContent = "Consultando Sonar IG...";
 
   const sessao = await obterSessao();
-  if (!sessao || !sessao.access_token) {
+  if (!sessao || !sessao.access_token || !sessao.org_id) {
     document.getElementById("sonar-status").textContent = "Sem login";
     document.getElementById("sonar-meta").textContent =
-      "Clique no icone da extensao Sonar IG na barra do navegador para entrar.";
+      "Clique no icone da extensao Sonar IG na barra do navegador para entrar com senha e 2FA.";
     return;
   }
 
-  try {
-    const resp = await fetch(
-      `${API_URL}/api/influenciadoras/${sessao.org_id || "todas"}/por-username/${encodeURIComponent(user)}`,
-      { headers: { Authorization: `Bearer ${sessao.access_token}` } }
-    );
-    const data = await resp.json();
-    dadoAtual = data.influenciadora || null;
-    proximaSugerida = data.proxima || null;
-    if (data.mensagem_oficial) {
-      mensagemOficialNuvem = data.mensagem_oficial;
-    }
+  const resp = await chamarApiExtensao(
+    `/api/influenciadoras/${encodeURIComponent(sessao.org_id)}/por-username/${encodeURIComponent(user)}`
+  );
+  if (!resp.ok) {
+    document.getElementById("sonar-status").textContent = resp.status === 401 ? "Sessao expirada" : "Offline";
+    document.getElementById("sonar-meta").textContent = resp.error || "Nao foi possivel conectar ao Sonar IG agora.";
+    return;
+  }
 
-    if (dadoAtual) {
-      document.getElementById("sonar-status").textContent =
-        `${dadoAtual.status}${dadoAtual.nota_ia != null ? ` | Nota ${dadoAtual.nota_ia}` : ""}`;
-      document.getElementById("sonar-meta").textContent =
-        dadoAtual.justificativa_ia
-          ? String(dadoAtual.justificativa_ia).slice(0, 140)
-          : `Perfil cadastrado no Sonar IG (${dadoAtual.seguidores || "-"} seg).`;
-    } else {
-      document.getElementById("sonar-status").textContent = "Novo perfil";
-      document.getElementById("sonar-meta").textContent =
-        "Ainda nao esta na base. Clique em Aprovar, Convite + DM ou Reprovar para salvar.";
-    }
-  } catch {
-    document.getElementById("sonar-status").textContent = "Offline";
-    document.getElementById("sonar-meta").textContent = "Nao foi possivel conectar ao Sonar IG agora.";
+  const data = resp.data || {};
+  dadoAtual = data.influenciadora || null;
+  proximaSugerida = data.proxima || null;
+  if (data.mensagem_oficial) {
+    mensagemOficialNuvem = data.mensagem_oficial;
+  }
+
+  if (dadoAtual) {
+    document.getElementById("sonar-status").textContent =
+      `${dadoAtual.status}${dadoAtual.nota_ia != null ? ` | Nota ${dadoAtual.nota_ia}` : ""}`;
+    document.getElementById("sonar-meta").textContent =
+      dadoAtual.justificativa_ia
+        ? String(dadoAtual.justificativa_ia).slice(0, 140)
+        : `Perfil cadastrado no Sonar IG (${dadoAtual.seguidores || "-"} seg).`;
+  } else {
+    document.getElementById("sonar-status").textContent = "Novo perfil";
+    document.getElementById("sonar-meta").textContent =
+      "Ainda nao esta na base. Clique em Aprovar, Convite + DM ou Reprovar para salvar.";
   }
 }
 
 async function enviarDecisao(statusNovo, motivo = null) {
   if (!ultimoUserLido) return;
   const sessao = await obterSessao();
-  if (!sessao || !sessao.access_token) {
+  if (!sessao || !sessao.access_token || !sessao.org_id) {
     alert("Faca login clicando no icone da extensao Sonar IG primeiro.");
     return;
   }
   document.getElementById("sonar-status").textContent = "Salvando...";
-  try {
-    const resp = await fetch(
-      `${API_URL}/api/influenciadoras/${sessao.org_id || "todas"}/decidir-por-username`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${sessao.access_token}`,
-        },
-        body: JSON.stringify({
-          username: ultimoUserLido,
-          status: statusNovo,
-          motivo_descarte: motivo,
-        }),
-      }
-    );
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.detail || "Falha ao salvar");
-    dadoAtual = data.influenciadora || dadoAtual;
-    document.getElementById("sonar-status").textContent = `${statusNovo} (salvo!)`;
-    document.getElementById("sonar-meta").textContent = data.google_sheets_atualizado
-      ? "Salvo no Sonar IG e atualizado na Planilha Google!"
-      : "Salvo no Sonar IG com sucesso!";
-
-    const autoPular = document.getElementById("sonar-auto-pular")?.checked;
-    if (autoPular && proximaSugerida && proximaSugerida.username) {
-      document.getElementById("sonar-meta").textContent += ` Abrindo @${proximaSugerida.username}...`;
-      setTimeout(() => {
-        window.location.href = `https://www.instagram.com/${proximaSugerida.username}/`;
-      }, 800);
+  const resp = await chamarApiExtensao(
+    `/api/influenciadoras/${encodeURIComponent(sessao.org_id)}/decidir-por-username`,
+    "POST",
+    {
+      username: ultimoUserLido,
+      status: statusNovo,
+      motivo_descarte: motivo,
     }
-  } catch (err) {
+  );
+  if (!resp.ok) {
     document.getElementById("sonar-status").textContent = "Erro";
-    document.getElementById("sonar-meta").textContent = String(err.message || err);
+    document.getElementById("sonar-meta").textContent = resp.error || "Falha ao salvar";
+    return;
+  }
+
+  const data = resp.data || {};
+  dadoAtual = data.influenciadora || dadoAtual;
+  document.getElementById("sonar-status").textContent = `${statusNovo} (salvo!)`;
+  document.getElementById("sonar-meta").textContent = data.google_sheets_atualizado
+    ? "Salvo no Sonar IG e atualizado na Planilha Google!"
+    : "Salvo no Sonar IG com sucesso!";
+
+  const autoPular = document.getElementById("sonar-auto-pular")?.checked;
+  if (
+    autoPular &&
+    proximaSugerida &&
+    proximaSugerida.username &&
+    /^[a-z0-9._]{2,60}$/.test(proximaSugerida.username)
+  ) {
+    document.getElementById("sonar-meta").textContent += ` Abrindo @${proximaSugerida.username}...`;
+    setTimeout(() => {
+      window.location.href = `https://www.instagram.com/${proximaSugerida.username}/`;
+    }, 800);
   }
 }
 
